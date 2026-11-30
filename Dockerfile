@@ -40,6 +40,7 @@ RUN apt-get update \
        libxml2 \
        mafft \
        mmseqs2 \
+       diamond-aligner \
        procps \
        time \
     && apt-get -y autoremove \

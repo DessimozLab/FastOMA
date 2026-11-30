@@ -62,9 +62,16 @@
         "denovo": {
           "type": "boolean",
           "default": false,
-          "description": "Infer the rootHOGs by de-novo clustering of all proteins with mmseqs instead of OMAmer",
+          "description": "Infer the rootHOGs by de-novo clustering of all proteins (see --clusterer) instead of OMAmer",
           "fa_icon": "fas fa-object-group",
           "help": "OMAmer places proteins into the families of the OMA database, which makes little sense for e.g. simulated proteomes. With --denovo, OMAmer is not run and --omamer_db and hogmap_in are ignored."
+        },
+        "clusterer": {
+          "type": "string",
+          "default": "mmseqs",
+          "enum": ["mmseqs", "diamond-cluster", "diamond-deepclust"],
+          "description": "Tool that clusters the proteins without OMAmer placement and the singletons (with --denovo: all proteins)",
+          "help": "mmseqs: mmseqs easy-cluster (options --mmseqs_*). diamond-cluster / diamond-deepclust: diamond cluster / deepclust (options --diamond_*); both are the same clustering, deepclust only has no identity cutoff by default (cluster: 50%)."
         },
         "mmseqs_coverage": {
           "type": "number",
@@ -90,6 +97,24 @@
           "minimum": 0,
           "maximum": 1,
           "description": "Minimum sequence identity for the mmseqs clustering (mmseqs --min-seq-id, default 0)"
+        },
+        "diamond_approx_id": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Minimum approximate identity in % for the diamond clustering (diamond --approx-id, default 50 for diamond-cluster, 0 for diamond-deepclust)"
+        },
+        "diamond_member_cover": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Minimum coverage in % of the member by the cluster representative for the diamond clustering (diamond --member-cover, default 80)"
+        },
+        "diamond_mutual_cover": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Minimum coverage in % of both member and representative for the diamond clustering (diamond --mutual-cover, overrides --diamond_member_cover)"
         },
         "test_data_cache": {
           "type": "string",

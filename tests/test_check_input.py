@@ -221,3 +221,14 @@ class TestDenovo:
         # keep the python interpreter's folder (for the subprocess) but nothing that provides mmseqs
         res = self.run(tmp_path, "--denovo", path=os.path.dirname(sys.executable))
         assert res.returncode == 1 and "needs mmseqs" in res.stderr + res.stdout
+
+    @pytest.mark.tools("diamond")
+    def test_denovo_with_diamond(self, tmp_path):
+        res = self.run(tmp_path, "--denovo", "--clusterer", "diamond-deepclust")
+        assert res.returncode == 0, res.stderr
+
+    def test_denovo_with_diamond_needs_diamond(self, tmp_path):
+        import os
+        import sys
+        res = self.run(tmp_path, "--denovo", "--clusterer", "diamond-cluster", path=os.path.dirname(sys.executable))
+        assert res.returncode == 1 and "needs diamond" in res.stderr + res.stdout

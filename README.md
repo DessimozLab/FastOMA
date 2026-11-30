@@ -440,6 +440,15 @@ The clustering uses the mmseqs defaults unless set with `--mmseqs_coverage` (`-c
 homologs) and `--mmseqs_min_seq_id` (`--min-seq-id`, default 0). These options also apply without `--denovo`,
 to the clustering of the proteins that OMAmer could not place.
 
+Instead of mmseqs, the proteins can be clustered with [DIAMOND](https://github.com/bbuchfink/diamond)
+(>= 2.1.9): `--clusterer diamond-cluster` (`diamond cluster`) or `--clusterer diamond-deepclust`
+(`diamond deepclust`). Both are the same clustering and differ only in the default identity cutoff
+(`--diamond_approx_id`, in %: 50 for cluster, none for deepclust, which is meant for distant homologs). The coverage
+is set with `--diamond_member_cover` (`--member-cover`, default 80%) or `--diamond_mutual_cover` (`--mutual-cover`).
+```
+nextflow run dessimozlab/FastOMA -profile docker --input in_folder --output_folder out_folder --denovo --clusterer diamond-deepclust
+```
+
 
 ### Run on a cluster 
 For running on a SLURM cluster, you can add the slurm profile argument:  `-profile slurm`  to the command line. 

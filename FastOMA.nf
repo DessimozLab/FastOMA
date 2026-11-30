@@ -111,6 +111,7 @@ process check_input{
                         --hogmap ${hogmap_folder} \
                         --omamer_db ${omamerdb} \
                         ${ params.denovo.toString().toBoolean() ? "--denovo" : "" } \
+                        --clusterer ${params.clusterer} \
                         -vv
     """
 }
@@ -159,7 +160,9 @@ process infer_roothogs{
 
   script:
     // mmseqs gets 60% of the task memory, at least 2 GB: below ~1.1 GB its prefilter stops with "Cannot fit
-    // databases" even for a few sequences (with less task memory, e.g. a custom config, mmseqs can exceed it)
+    // databases" even for a few sequences (with less task memory, e.g. a custom config, mmseqs can exceed it).
+    // diamond gets the same (-M, not a hard limit)
+    def clust_mem = task.memory ? "${Math.max(2048L, (task.memory.toMega() * 0.6) as long)}M" : null
     """
        fastoma-infer-roothogs  --proteomes ${proteome_folder} \
                                --hogmap hogmaps \
@@ -167,12 +170,18 @@ process infer_roothogs{
                                --out-rhog-folder "omamer_rhogs" \
                                --min-sequence-length ${params.min_sequence_length} \
                                ${ params.denovo.toString().toBoolean() ? "--denovo" : "" } \
+                               --clusterer ${params.clusterer} \
                                --mmseqs-threads ${task.cpus} \
-                               ${ task.memory ? "--mmseqs-split-memory-limit ${Math.max(2048L, (task.memory.toMega() * 0.6) as long)}M" : "" } \
+                               ${ clust_mem ? "--mmseqs-split-memory-limit ${clust_mem}" : "" } \
                                ${ params.mmseqs_coverage != null ? "--mmseqs-coverage ${params.mmseqs_coverage}" : "" } \
                                ${ params.mmseqs_cov_mode != null ? "--mmseqs-cov-mode ${params.mmseqs_cov_mode}" : "" } \
                                ${ params.mmseqs_sensitivity != null ? "--mmseqs-sensitivity ${params.mmseqs_sensitivity}" : "" } \
                                ${ params.mmseqs_min_seq_id != null ? "--mmseqs-min-seq-id ${params.mmseqs_min_seq_id}" : "" } \
+                               --diamond-threads ${task.cpus} \
+                               ${ clust_mem ? "--diamond-memory-limit ${clust_mem}" : "" } \
+                               ${ params.diamond_approx_id != null ? "--diamond-approx-id ${params.diamond_approx_id}" : "" } \
+                               ${ params.diamond_member_cover != null ? "--diamond-member-cover ${params.diamond_member_cover}" : "" } \
+                               ${ params.diamond_mutual_cover != null ? "--diamond-mutual-cover ${params.diamond_mutual_cover}" : "" } \
                                ${ params.protein_trace.toString().toBoolean() ? "--protein-trace" : "" } \
                                -vv
     """

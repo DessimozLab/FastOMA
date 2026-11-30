@@ -15,6 +15,7 @@ dependencies:
   - networkx
   - jupyter
   - mmseqs2
+  - diamond>=2.1.9
   - pip
   - pip:
     - .[report]

@@ -18,6 +18,10 @@ All notable changes to FastOMA. Changes that alter the inferred orthology are li
   proteins). Unset, the mmseqs defaults are used as before. The memory of the mmseqs clustering
   is capped at 60% of the memory of the infer_roothogs task, but at least 2 GB (mmseqs
   `--split-memory-limit`); with `--denovo`, the task memory grows with the size of the proteomes.
+- `--clusterer`: the proteins without OMAmer placement and the singletons (with `--denovo`: all
+  proteins) can be clustered with diamond (`diamond-cluster` or `diamond-deepclust`) instead of
+  mmseqs (`mmseqs`, the default). `--diamond_approx_id`, `--diamond_member_cover` and
+  `--diamond_mutual_cover` set the diamond clustering; it gets the same memory as mmseqs (`-M`).
 - `--protein_trace`: records what happens to every input protein and writes `protein_fates.tsv`,
   `protein_events.tsv.gz` and `protein_trace_summary.txt` (#106).
 - `TCSScore` and `ImpliedLosses` scores for every (sub)HOG in `FastOMA_HOGs.orthoxml`, next to
