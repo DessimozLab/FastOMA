@@ -3,6 +3,7 @@ import logging
 
 from . import _utils_subhog
 from . import _infer_subhog
+from . import _wrappers
 from . import _protein_trace
 from . import __version__ as fastoma_version
 from .logging_setup import setup_logging
@@ -11,7 +12,7 @@ logger = logging.getLogger(__name__)
 """
 
 fastoma-infer-subhogs  --input-rhog-folder rhogs_rest/0  --output-pickles "pickle_hogs"  \
-    --species-tree  species_tree_checked.nwk -vv --parallel # --msa-write --gene-trees-write
+    --species-tree  species_tree_checked.nwk -vv --parallel --threads 4 # --msa-write --gene-trees-write
     
 """
 
@@ -23,6 +24,10 @@ def fastoma_infer_subhogs():
     parser.add_argument("--version", action="version", version="FastOMA v"+fastoma_version)
     parser.add_argument("--input-rhog-folder", required=True, help="Path to the input rootHOG folder.")
     parser.add_argument("--parallel", action='store_true', help="use concurrent parallel per rootHOG")
+    parser.add_argument("--threads", type=int, default=_wrappers.available_cpus(),
+                        help="Total number of threads, shared between taxonomic levels inferred in parallel "
+                             "(with --parallel) and the mafft/FastTree runs. Defaults to the cpus this process "
+                             "may run on.")
     parser.add_argument("--species-tree", required=True,
                         help="Path to the input species tree file in newick format")
     parser.add_argument("--output-pickles", required=False, default="pickle_hogs",
@@ -63,6 +68,9 @@ def fastoma_infer_subhogs():
 
     setup_logging(conf_infer_subhhogs.v, conf_infer_subhhogs.parallel)
     logger.debug("Arguments: %s", conf_infer_subhhogs)
+    if conf_infer_subhhogs.threads < 1:
+        parser.error("--threads must be at least 1")
+    _wrappers.set_thread_budget(conf_infer_subhhogs.threads)
     if conf_infer_subhhogs.protein_trace:
         _protein_trace.enable()
 

@@ -127,6 +127,7 @@ class AbstractCLI(object):
         self.stderr_thread = None  # monitoring thread that captures stderr
         self.process = None  # This holds the running process once the wrapped program is called
         self._help = None  # A place to hold a help string
+        self.env = None  # environment for the subprocess; None inherits the current process environment
 
     def __repr__(self):
         return '{}(executable=\'{}\')'.format(self.__class__.__name__, self.exe)
@@ -215,7 +216,7 @@ class AbstractCLI(object):
         logger.debug('Running following command: {}'.format(self.cmd))
 
         # spawn
-        self.process = Popen(shlex.split(self.cmd),
+        self.process = Popen(shlex.split(self.cmd), env=self.env,
                              shell=False, stdout=PIPE, stderr=PIPE, bufsize=128, close_fds=POSIX)
         if self.verbose:
             print('Launched {} with PID {}'.format(self.exe, self.process.pid))

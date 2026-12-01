@@ -200,7 +200,6 @@ process batch_roothogs{
 
 
 process hog_big{
-  cpus { 4 }
   memory { 
     def max_filesize = Utils.getMaxFileSize(rhogsbig)
     def mem_base = Utils.mem_cat( max_filesize, nr_species as int )
@@ -237,6 +236,7 @@ process hog_big{
                                --species-tree ${species_tree} \
                                --output-pickles pickle_hogs \
                                --parallel  \
+                               --threads ${task.cpus} \
                                -vv \
                                --msa-filter-method ${params.filter_method} \
                                --gap-ratio-row ${params.filter_gap_ratio_row} \
@@ -275,6 +275,7 @@ process hog_rest{
         fastoma-infer-subhogs --input-rhog-folder ${rhogsrest}  \
                               --species-tree ${species_tree} \
                               --output-pickles pickle_hogs \
+                              --threads ${task.cpus} \
                               -vv \
                               --msa-filter-method ${params.filter_method} \
                               --gap-ratio-row ${params.filter_gap_ratio_row} \

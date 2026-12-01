@@ -1,5 +1,8 @@
+import contextlib
+import os
 import subprocess
 import logging
+import threading
 
 from ete3 import Tree
 
@@ -12,6 +15,85 @@ logger = logging.getLogger(__name__)
 seed_random = 1234  # Also in _hog_class.py
 tree_tool = "fasttree"   #  "fasttree"  "iqtree"   # todo iqtree is very slow and not tested properly
 rooting_mad_executable_path = "mad"  # it could be also a full address ends with mad like  /user/myfolder/mad
+
+# upper bound of threads a single external tool call may use; both scale poorly beyond that
+mafft_max_threads = 8
+fasttree_max_threads = 4
+
+
+def available_cpus():
+    """number of cpus this process may run on. Unlike os.cpu_count(), this respects
+    the cpu affinity mask set by e.g. slurm or taskset (where the platform supports it)."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:
+        return os.cpu_count() or 1
+
+
+class ThreadBudget:
+    """
+    Shares a fixed number of cpu threads between the concurrently inferred taxonomic levels
+    and the external tools (mafft, FastTree) they run.
+
+    A tool call blocks until at least one thread is free, then takes up to a fair share of
+    the free threads: total divided by the number of levels currently being inferred, capped
+    at max_threads. Near the leaves many levels run concurrently and each tool call gets a
+    single thread; near the root few levels remain and their large alignments / trees get
+    the threads that are left. Threads are given back as soon as the tool call returns.
+    """
+    def __init__(self, total=1):
+        self._cond = threading.Condition()
+        self._total = 1
+        self._free = 1
+        self._active_workers = 0
+        self.set_total(total)
+
+    @property
+    def total(self):
+        return self._total
+
+    def set_total(self, total):
+        total = int(total)
+        if total < 1:
+            raise ValueError(f"thread budget must be at least 1, got {total}")
+        with self._cond:
+            if self._free != self._total:
+                raise RuntimeError("cannot change the thread budget while threads are in use")
+            self._total = self._free = total
+            self._cond.notify_all()
+
+    @contextlib.contextmanager
+    def worker(self):
+        """marks the enclosed code as one concurrently running level inference."""
+        with self._cond:
+            self._active_workers += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._active_workers -= 1
+
+    @contextlib.contextmanager
+    def threads(self, max_threads=None):
+        """reserves between 1 and max_threads threads, yields the number reserved."""
+        with self._cond:
+            self._cond.wait_for(lambda: self._free > 0)
+            share = max(1, self._total // max(1, self._active_workers))
+            n = min(self._free, share, max_threads or self._total)
+            self._free -= n
+        try:
+            yield n
+        finally:
+            with self._cond:
+                self._free += n
+                self._cond.notify_all()
+
+
+thread_budget = ThreadBudget(1)
+
+
+def set_thread_budget(nr_threads):
+    thread_budget.set_total(nr_threads)
 
 
 def merge_msa(list_msas):
@@ -43,11 +125,14 @@ def merge_msa(list_msas):
     wrapper_mafft_merge.options['--auto'].set_value(False) # todo we can make it as an argument in fastoma-infer-subhogs. 
     # wrapper_mafft_merge.options['--anysymbol'].active = True
     wrapper_mafft_merge.options['--anysymbol'].set_value(True)
-    wrapper_mafft_merge.options['--thread'].set_value(-1) # -1 uses a largely appropriate number of threads in each step, after automatically counting the number of physical cores the computer has.
     # --randomseed
     wrapper_mafft_merge.options['--randomseed'].set_value(seed_random)
-    merged = wrapper_mafft_merge()
-    logger.debug("running mafft took " + str(wrapper_mafft_merge.elapsed_time))
+    # never --thread -1: mafft would then count the physical cores of the machine and ignore
+    # the cpus actually allocated to this job (e.g. by slurm)
+    with thread_budget.threads(mafft_max_threads) as nr_threads:
+        wrapper_mafft_merge.options['--thread'].set_value(nr_threads)
+        merged = wrapper_mafft_merge()
+    logger.debug("running mafft with %d threads took %s", nr_threads, wrapper_mafft_merge.elapsed_time)
     return merged
 
 
@@ -78,7 +163,10 @@ def infer_gene_tree(msa):
         #     wrapper_tree.options.options['-m'].set_value("LG+I+G")
         #     wrapper_tree.options.options['-nt'].set_value(1)
 
-    result_tree1 = wrapper_tree()
+    # FastTree builds with OpenMP use all cores of the machine unless OMP_NUM_THREADS is set
+    with thread_budget.threads(fasttree_max_threads) as nr_threads:
+        wrapper_tree.cli.env = dict(os.environ, OMP_NUM_THREADS=str(nr_threads))
+        result_tree1 = wrapper_tree()
     if wrapper_tree.stderr:
         logger.debug("tree inference stderr " + str(wrapper_tree.stderr))
     time_taken_tree = wrapper_tree.elapsed_time
