@@ -30,6 +30,9 @@ All notable changes to FastOMA. Changes that alter the inferred orthology are li
 - `utils/generate_splice_file_Ensembl.py`, which writes splice files from Ensembl proteomes.
 
 ### Changed output
+- The docker/singularity image installs mmseqs 20 (was 15, from Debian) and diamond 2.2.9 from
+  bioconda; the conda environment pins the same versions. The clustering of the proteins without
+  OMAmer placement can therefore differ from earlier images (the test data gives the same result).
 - **Splice genes without any OMAmer hit keep their longest isoform**, no longer the first one listed
   in the splice file; a fragment listed first did not cluster with its orthologs. With `--denovo`
   this applies to every splice gene.
