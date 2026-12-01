@@ -13,6 +13,15 @@ from .. import WrapperError
 
 logger = logging.getLogger(__name__)
 
+# which sequences the coverage threshold applies to: both, or only the member (the representative
+# may be longer, e.g. a fragment clusters with its full-length protein)
+COV_MODES = ("bidirectional", "member")
+
+
+def check_cov_mode(cov_mode):
+    if cov_mode is not None and cov_mode not in COV_MODES:
+        raise ValueError(f"unknown coverage mode {cov_mode!r}, expected one of {COV_MODES}")
+
 
 def find_executable(executable, version_args):
     """the path of a working `executable` (`executable *version_args` succeeds), or None."""

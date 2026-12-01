@@ -71,50 +71,32 @@
           "default": "mmseqs",
           "enum": ["mmseqs", "diamond-cluster", "diamond-deepclust"],
           "description": "Tool that clusters the proteins without OMAmer placement and the singletons (with --denovo: all proteins)",
-          "help": "mmseqs: mmseqs easy-cluster (options --mmseqs_*). diamond-cluster / diamond-deepclust: diamond cluster / deepclust (options --diamond_*); both are the same clustering, deepclust only has no identity cutoff by default (cluster: 50%)."
+          "help": "mmseqs: mmseqs easy-cluster. diamond-cluster / diamond-deepclust: diamond cluster / deepclust; both are the same clustering, deepclust only has no identity cutoff by default (cluster: approx. 50%). The clustering is set with --cluster_coverage, --cluster_cov_mode and --cluster_min_seq_id for all tools."
         },
-        "mmseqs_coverage": {
+        "cluster_coverage": {
           "type": "number",
           "minimum": 0,
           "maximum": 1,
-          "description": "Minimum alignment coverage for the mmseqs clustering (mmseqs -c, default 0.8)",
-          "help": "The proteins without OMAmer placement and the singletons (with --denovo: all proteins) are clustered with mmseqs easy-cluster. If not set, the mmseqs default is used."
+          "description": "Minimum fraction of the sequence(s) covered by the alignment for the clustering (mmseqs -c, diamond --member-cover/--mutual-cover; default 0.8)",
+          "help": "See --cluster_cov_mode for which sequences must be covered. If not set, the default of the clusterer is used."
         },
-        "mmseqs_cov_mode": {
-          "type": "integer",
+        "cluster_cov_mode": {
+          "type": "string",
+          "enum": ["bidirectional", "member"],
+          "description": "Whether the coverage applies to both sequences or only the cluster member (default: bidirectional for mmseqs, member for diamond)",
+          "help": "bidirectional: mmseqs --cov-mode 0, diamond --mutual-cover. member: mmseqs --cov-mode 1, diamond --member-cover; e.g. a fragment then clusters with its full-length protein."
+        },
+        "cluster_min_seq_id": {
+          "type": "number",
           "minimum": 0,
-          "maximum": 5,
-          "description": "How the coverage of the mmseqs clustering is defined (mmseqs --cov-mode, default 0: of query and target)"
+          "maximum": 1,
+          "description": "Minimum sequence identity for the clustering (mmseqs --min-seq-id; diamond --approx-id, estimated from the bitscore; default 0, diamond-cluster 0.5)"
         },
         "mmseqs_sensitivity": {
           "type": "number",
           "minimum": 1,
           "maximum": 7.5,
-          "description": "Sensitivity of the mmseqs clustering (mmseqs -s, default 4); higher finds more distant homologs, but is slower"
-        },
-        "mmseqs_min_seq_id": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1,
-          "description": "Minimum sequence identity for the mmseqs clustering (mmseqs --min-seq-id, default 0)"
-        },
-        "diamond_approx_id": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 100,
-          "description": "Minimum approximate identity in % for the diamond clustering (diamond --approx-id, default 50 for diamond-cluster, 0 for diamond-deepclust)"
-        },
-        "diamond_member_cover": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 100,
-          "description": "Minimum coverage in % of the member by the cluster representative for the diamond clustering (diamond --member-cover, default 80)"
-        },
-        "diamond_mutual_cover": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 100,
-          "description": "Minimum coverage in % of both member and representative for the diamond clustering (diamond --mutual-cover, overrides --diamond_member_cover)"
+          "description": "Sensitivity of the mmseqs clustering (mmseqs -s, default 4); higher finds more distant homologs, but is slower. Ignored for diamond"
         },
         "test_data_cache": {
           "type": "string",

@@ -3,7 +3,7 @@ import sys
 
 from . import _utils_roothog, logger
 from .zoo.wrappers import WrapperError
-from .zoo.wrappers.clusterers import CLUSTERERS, cluster_sequences, cluster_sequences_diamond, find_clusterer
+from .zoo.wrappers.clusterers import CLUSTERERS, COV_MODES, cluster_proteins, find_clusterer
 from . import _protein_trace
 from . import __version__ as fastoma_version
 from .logging_setup import setup_logging
@@ -51,32 +51,26 @@ def fastoma_infer_roothogs():
                         help="tool that clusters the unmapped proteins and the singletons (with --denovo: all "
                              "proteins): mmseqs easy-cluster, diamond cluster or diamond deepclust "
                              "(default: mmseqs)")
-    mmseqs = parser.add_argument_group(
-        "mmseqs clustering", "options of mmseqs easy-cluster (--clusterer mmseqs); options that are not given "
-                             "keep the mmseqs defaults")
-    mmseqs.add_argument("--mmseqs-threads", type=int, help="number of threads of mmseqs (default: all cores)")
-    mmseqs.add_argument("--mmseqs-coverage", type=float, help="minimum alignment coverage (mmseqs -c)")
-    mmseqs.add_argument("--mmseqs-cov-mode", type=int, help="how the coverage is defined (mmseqs --cov-mode)")
-    mmseqs.add_argument("--mmseqs-sensitivity", type=float, help="sensitivity (mmseqs -s)")
-    mmseqs.add_argument("--mmseqs-min-seq-id", type=float, help="minimum sequence identity (mmseqs --min-seq-id)")
-    mmseqs.add_argument("--mmseqs-split-memory-limit",
-                        help="maximum memory of the mmseqs prefilter, e.g. 6000M (mmseqs --split-memory-limit; "
-                             "default: mmseqs sizes it from the total RAM of the machine)")
-    diamond = parser.add_argument_group(
-        "diamond clustering", "options of diamond cluster / deepclust (--clusterer diamond-*); options that are "
-                              "not given keep the diamond defaults")
-    diamond.add_argument("--diamond-threads", type=int, help="number of threads of diamond (default: all cores)")
-    diamond.add_argument("--diamond-approx-id", type=float,
-                         help="minimum approximate identity in %% (diamond --approx-id; default 50 for cluster, "
-                              "0 for deepclust)")
-    diamond.add_argument("--diamond-member-cover", type=float,
-                         help="minimum coverage of the member by the representative in %% (diamond --member-cover; "
-                              "default 80)")
-    diamond.add_argument("--diamond-mutual-cover", type=float,
-                         help="minimum coverage of both member and representative in %% (diamond --mutual-cover; "
-                              "overrides --diamond-member-cover)")
-    diamond.add_argument("--diamond-memory-limit",
-                         help="memory limit of diamond, e.g. 6G (diamond -M; not a hard limit)")
+    clust = parser.add_argument_group(
+        "clustering", "options of the clustering; options that are not given keep the defaults of the clusterer, "
+                      "which differ: mmseqs covers both sequences, diamond only the member, at least 0.8; "
+                      "diamond cluster requires an approximate identity of 0.5, mmseqs and diamond deepclust none")
+    clust.add_argument("--cluster-threads", type=int, help="number of threads (default: all cores)")
+    clust.add_argument("--cluster-memory-limit",
+                       help="memory limit, e.g. 6000M (mmseqs --split-memory-limit, diamond -M; neither is a hard "
+                            "limit; default: sized from the total RAM of the machine)")
+    clust.add_argument("--cluster-coverage", type=float,
+                       help="minimum fraction (0-1) of the sequence(s) covered by the alignment "
+                            "(mmseqs -c, diamond --member-cover/--mutual-cover)")
+    clust.add_argument("--cluster-cov-mode", choices=COV_MODES,
+                       help="the coverage applies to both sequences (mmseqs --cov-mode 0, diamond --mutual-cover) "
+                            "or only the cluster member (mmseqs --cov-mode 1, diamond --member-cover)")
+    clust.add_argument("--cluster-min-seq-id", type=float,
+                       help="minimum sequence identity (0-1) (mmseqs --min-seq-id; diamond --approx-id, an "
+                            "identity estimated from the bitscore)")
+    clust.add_argument("--mmseqs-sensitivity", type=float,
+                       help="sensitivity of mmseqs (mmseqs -s, default 4; up to 7.5 finds more distant homologs); "
+                            "ignored for diamond")
     parser.add_argument("--protein-trace", action="store_true",
                         help="write protein_events_*.events files, used by fastoma-protein-trace to trace every input protein")
 
@@ -146,18 +140,10 @@ def fastoma_infer_roothogs():
                                                                unmapped_singleton_fasta="singleton_unmapped.fa")
         cnt_unmapped_singleton = len(to_cluster)
         try:
-            if conf.clusterer == "mmseqs":
-                clusters = cluster_sequences(to_cluster, executable=clusterer_path, threads=conf.mmseqs_threads,
-                                             coverage=conf.mmseqs_coverage, cov_mode=conf.mmseqs_cov_mode,
-                                             sensitivity=conf.mmseqs_sensitivity, min_seq_id=conf.mmseqs_min_seq_id,
-                                             split_memory_limit=conf.mmseqs_split_memory_limit)
-            else:
-                clusters = cluster_sequences_diamond(to_cluster, workflow=conf.clusterer[len("diamond-"):],
-                                                     executable=clusterer_path, threads=conf.diamond_threads,
-                                                     approx_id=conf.diamond_approx_id,
-                                                     member_cover=conf.diamond_member_cover,
-                                                     mutual_cover=conf.diamond_mutual_cover,
-                                                     memory_limit=conf.diamond_memory_limit)
+            clusters = cluster_proteins(to_cluster, conf.clusterer, executable=clusterer_path,
+                                        threads=conf.cluster_threads, memory_limit=conf.cluster_memory_limit,
+                                        coverage=conf.cluster_coverage, cov_mode=conf.cluster_cov_mode,
+                                        min_seq_id=conf.cluster_min_seq_id, sensitivity=conf.mmseqs_sensitivity)
         except WrapperError as e:
             # e.g. killed because it ran out of memory: pass the exit code on, so Nextflow can retry the task
             logger.error("%s", e)

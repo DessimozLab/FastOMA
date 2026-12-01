@@ -13,15 +13,15 @@ All notable changes to FastOMA. Changes that alter the inferred orthology are li
 ### Added
 - `--denovo`: infers the rootHOGs by clustering all proteins with mmseqs instead of placing them
   with OMAmer, e.g. for simulated proteomes. OMAmer is not run, and its database is not needed.
-- `--mmseqs_coverage`, `--mmseqs_cov_mode`, `--mmseqs_sensitivity` and `--mmseqs_min_seq_id` set
-  the mmseqs clustering of the proteins without OMAmer placement (with `--denovo`: of all
-  proteins). Unset, the mmseqs defaults are used as before. The memory of the mmseqs clustering
-  is capped at 60% of the memory of the infer_roothogs task, but at least 2 GB (mmseqs
-  `--split-memory-limit`); with `--denovo`, the task memory grows with the size of the proteomes.
 - `--clusterer`: the proteins without OMAmer placement and the singletons (with `--denovo`: all
   proteins) can be clustered with diamond (`diamond-cluster` or `diamond-deepclust`) instead of
-  mmseqs (`mmseqs`, the default). `--diamond_approx_id`, `--diamond_member_cover` and
-  `--diamond_mutual_cover` set the diamond clustering; it gets the same memory as mmseqs (`-M`).
+  mmseqs (`mmseqs`, the default).
+- `--cluster_coverage`, `--cluster_cov_mode` (`bidirectional` or `member`), `--cluster_min_seq_id`
+  and `--mmseqs_sensitivity` set the clustering, translated to the options of mmseqs or diamond.
+  Unset, the defaults of the tool are used, as before for mmseqs. The clustering is limited to the
+  CPUs of the infer_roothogs task and to 60% of its memory, but at least 2 GB (mmseqs
+  `--split-memory-limit`, diamond `-M`); with `--denovo`, the task memory grows with the size of
+  the proteomes.
 - `--protein_trace`: records what happens to every input protein and writes `protein_fates.tsv`,
   `protein_events.tsv.gz` and `protein_trace_summary.txt` (#106).
 - `TCSScore` and `ImpliedLosses` scores for every (sub)HOG in `FastOMA_HOGs.orthoxml`, next to

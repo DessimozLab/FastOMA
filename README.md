@@ -426,8 +426,8 @@ Let's save the planet together with
 ### De-novo gene families without OMAmer
 OMAmer places the proteins into the gene families of the OMA database. For proteomes that are not related to
 real proteins, e.g. simulated data, this makes little sense. With `--denovo`, OMAmer is not run (and the OMAmer
-database is neither needed nor downloaded); instead all proteins are clustered with
-[MMseqs2](https://github.com/soedinglab/MMseqs2) `easy-cluster`, and each cluster that contains proteins of at least
+database is neither needed nor downloaded); instead all proteins are clustered (by default with
+[MMseqs2](https://github.com/soedinglab/MMseqs2) `easy-cluster`, see below), and each cluster that contains proteins of at least
 two species becomes a rootHOG:
 ```
 nextflow run dessimozlab/FastOMA -profile docker --input in_folder --output_folder out_folder --denovo
@@ -435,16 +435,21 @@ nextflow run dessimozlab/FastOMA -profile docker --input in_folder --output_fold
 FastOMA does not merge rootHOGs later on, so a gene family that the clustering splits stays split. The rootHOGs are
 named `HOG:clust<number>` in the `OMAmerRootHOG` property of the orthoXML.
 
-The clustering uses the mmseqs defaults unless set with `--mmseqs_coverage` (`-c`, default 0.8),
-`--mmseqs_cov_mode` (`--cov-mode`, default 0), `--mmseqs_sensitivity` (`-s`, default 4; up to 7.5 finds more distant
-homologs) and `--mmseqs_min_seq_id` (`--min-seq-id`, default 0). These options also apply without `--denovo`,
-to the clustering of the proteins that OMAmer could not place.
+The clustering is done by [MMseqs2](https://github.com/soedinglab/MMseqs2) `easy-cluster` by default, or by
+[DIAMOND](https://github.com/bbuchfink/diamond) (>= 2.1.9) with `--clusterer diamond-cluster` (`diamond cluster`) or
+`--clusterer diamond-deepclust` (`diamond deepclust`, meant for distant homologs). The same options apply to all of
+them; unset, each tool keeps its own default:
 
-Instead of mmseqs, the proteins can be clustered with [DIAMOND](https://github.com/bbuchfink/diamond)
-(>= 2.1.9): `--clusterer diamond-cluster` (`diamond cluster`) or `--clusterer diamond-deepclust`
-(`diamond deepclust`). Both are the same clustering and differ only in the default identity cutoff
-(`--diamond_approx_id`, in %: 50 for cluster, none for deepclust, which is meant for distant homologs). The coverage
-is set with `--diamond_member_cover` (`--member-cover`, default 80%) or `--diamond_mutual_cover` (`--mutual-cover`).
+| option | mmseqs | diamond | default |
+|---|---|---|---|
+| `--cluster_coverage` (0-1) | `-c` | `--member-cover` / `--mutual-cover` (in %) | 0.8 |
+| `--cluster_cov_mode` (`bidirectional` / `member`) | `--cov-mode 0` / `1` | `--mutual-cover` / `--member-cover` | mmseqs: bidirectional, diamond: member |
+| `--cluster_min_seq_id` (0-1) | `--min-seq-id` | `--approx-id` (in %, estimated from the bitscore) | 0, diamond-cluster: 0.5 |
+| `--mmseqs_sensitivity` | `-s` (up to 7.5 finds more distant homologs) | - | 4 |
+
+With `--cluster_cov_mode member`, only the cluster member must be covered, so e.g. a fragment clusters with its
+full-length protein. These options also apply without `--denovo`, to the clustering of the proteins that OMAmer could
+not place.
 ```
 nextflow run dessimozlab/FastOMA -profile docker --input in_folder --output_folder out_folder --denovo --clusterer diamond-deepclust
 ```

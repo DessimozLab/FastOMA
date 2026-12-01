@@ -5,7 +5,7 @@ import stat
 import pytest
 
 from FastOMA.zoo.wrappers import WrapperError
-from FastOMA.zoo.wrappers.clusterers import cluster_sequences_diamond, find_clusterer, find_diamond
+from FastOMA.zoo.wrappers.clusterers import cluster_proteins, cluster_sequences_diamond, find_clusterer, find_diamond
 from roothog_helpers import rec
 
 SEQ_A = "MKVLAAGIVLLLAAGCSSHEWQRTYPLKDEFGHIKLMNPQRSTVWY"
@@ -41,12 +41,26 @@ def test_options_are_passed_only_when_set(tmp_path):
     # $5 is the output file: diamond <workflow> -d <fasta> -o <out> ...
     exe = fake_diamond(tmp_path, 'printf "0\\t0\\n0\\t1\\n" > "$5"')
     clusters = cluster_sequences_diamond([rec("a", SEQ_A), rec("b", SEQ_A)], workflow="deepclust", executable=exe,
-                                         threads=3, member_cover=50, memory_limit="2G", tmp_dir=str(tmp_path))
+                                         threads=3, coverage=0.5, memory_limit="2G", tmp_dir=str(tmp_path))
     assert [[r.id for r in c] for c in clusters] == [["a", "b"]]
     args = (tmp_path / "args.txt").read_text().split()
     assert args[0] == "deepclust" and args[1] == "-d" and args[3] == "-o"
     assert args[5:11] == ["--threads", "3", "--member-cover", "50", "-M", "2G"]
     assert args[11] == "--tmpdir" and len(args) == 13
+
+
+@pytest.mark.parametrize("options, expected", [
+    ({"cov_mode": "member", "coverage": 0.9}, ["--member-cover", "90"]),
+    ({"cov_mode": "bidirectional", "coverage": 0.75}, ["--mutual-cover", "75"]),
+    ({"cov_mode": "bidirectional"}, ["--mutual-cover", "80"]),   # needs a value: diamond's default coverage
+    ({"min_seq_id": 0.255}, ["--approx-id", "25.5"]),
+    ({}, []),
+])
+def test_generic_options_are_translated(tmp_path, options, expected):
+    exe = fake_diamond(tmp_path, 'printf "0\t0\n" > "$5"')
+    cluster_sequences_diamond([rec("a", SEQ_A)], executable=exe, tmp_dir=str(tmp_path), **options)
+    args = (tmp_path / "args.txt").read_text().split()
+    assert args[5:-2] == expected and args[-2] == "--tmpdir"
 
 
 def test_unknown_workflow(tmp_path):
@@ -73,3 +87,29 @@ def test_find_diamond(tmp_path):
 def test_find_clusterer_rejects_unknown():
     with pytest.raises(ValueError):
         find_clusterer("blastclust")
+
+
+def _dnak_and_fragment():
+    from pathlib import Path
+    seq, take = "", False
+    for line in (Path(__file__).parent.parent / "testdata/in_folder/proteome/AQUAE.fa").read_text().splitlines():
+        if line.startswith(">"):
+            take = "DNAK_AQUAE" in line
+        elif take:
+            seq += line.strip()
+    return [rec("full", seq), rec("frag", seq[:int(len(seq) * 0.6)])]
+
+
+@pytest.mark.parametrize("clusterer", [
+    pytest.param("mmseqs", marks=pytest.mark.tools("mmseqs")),
+    pytest.param("diamond-cluster", marks=pytest.mark.tools("diamond")),
+    pytest.param("diamond-deepclust", marks=pytest.mark.tools("diamond")),
+])
+@pytest.mark.parametrize("cov_mode, expected", [
+    ("member", [["full", "frag"]]),                 # the 60% fragment is covered, the full protein represents it
+    ("bidirectional", [["frag"], ["full"]]),        # the full protein is only covered to 60%
+])
+def test_cov_mode_means_the_same_for_all_clusterers(tmp_path, clusterer, cov_mode, expected):
+    clusters = cluster_proteins(_dnak_and_fragment(), clusterer, threads=1, memory_limit="2G", coverage=0.8,
+                                cov_mode=cov_mode, tmp_dir=str(tmp_path))
+    assert sorted([r.id for r in c] for c in clusters) == expected
