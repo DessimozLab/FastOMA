@@ -17,7 +17,8 @@ All notable changes to FastOMA. Changes that alter the inferred orthology are li
   proteins) can be clustered with diamond (`diamond-cluster` or `diamond-deepclust`) instead of
   mmseqs (`mmseqs`, the default).
 - `--cluster_coverage`, `--cluster_cov_mode` (`bidirectional` or `member`), `--cluster_min_seq_id`
-  and `--mmseqs_sensitivity` set the clustering, translated to the options of mmseqs or diamond.
+  and `--mmseqs_sensitivity` set the clustering, translated to the options of mmseqs or diamond
+  (the identity of the alignment in both: mmseqs `--min-seq-id`, diamond `--id`, >= 2.2.1).
   Unset, the defaults of the tool are used, as before for mmseqs. The clustering is limited to the
   CPUs of the infer_roothogs task and to 60% of its memory, but at least 2 GB (mmseqs
   `--split-memory-limit`, diamond `-M`); with `--denovo`, the task memory grows with the size of

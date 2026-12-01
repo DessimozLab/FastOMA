@@ -4,6 +4,8 @@
 
 ``cluster`` and ``deepclust`` are the same all-vs-all clustering; they differ only in the default
 identity cutoff (``--approx-id`` 50% for cluster, 0% for deepclust, meant for distant homologs).
+min_seq_id is passed as ``--id``, the identity of the alignment like mmseqs --min-seq-id, which
+replaces that cutoff; it needs diamond >= 2.2.1.
 Like mmseqs, the records are passed under their index and the clusters are mapped back to them.
 The options have the same names and units as those of the mmseqs wrapper and are translated here.
 """
@@ -35,8 +37,8 @@ def cluster_sequences_diamond(records, workflow="cluster", executable=DEFAULT_EX
     its representative; singletons included. Options left at None are not passed, so diamond uses
     its defaults (threads: all cores; coverage 0.8 of the member; min_seq_id 0.5 for cluster, 0 for
     deepclust). coverage and min_seq_id are fractions (0-1) as for mmseqs and passed in percent;
-    cov_mode "member" is --member-cover, "bidirectional" is --mutual-cover. min_seq_id is
-    --approx-id, an identity estimated from the bitscore, not the identity of the alignment.
+    cov_mode "member" is --member-cover, "bidirectional" is --mutual-cover. min_seq_id is --id,
+    the identity of the alignment, which replaces the default --approx-id cutoff of the workflow.
     memory_limit (e.g. "6000M", diamond -M) is not a hard limit, but diamond otherwise sizes its
     blocks for a large machine. The temporary files go to a new folder in `tmp_dir` (default: the
     current directory) and are removed afterwards.
@@ -62,7 +64,7 @@ def cluster_sequences_diamond(records, workflow="cluster", executable=DEFAULT_EX
         out = os.path.join(work, "clusters.tsv")
         tmp = os.path.join(work, "tmp")
         os.mkdir(tmp)
-        options = {"--threads": threads, "--approx-id": None if min_seq_id is None else _percent(min_seq_id),
+        options = {"--threads": threads, "--id": None if min_seq_id is None else _percent(min_seq_id),
                    **cover_opts, "-M": memory_limit, "--tmpdir": tmp}
         cmd = [path, workflow, "-d", fasta, "-o", out] + format_options(options)
         run(cmd, f"diamond {workflow}")

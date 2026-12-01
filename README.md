@@ -436,7 +436,7 @@ FastOMA does not merge rootHOGs later on, so a gene family that the clustering s
 named `HOG:clust<number>` in the `OMAmerRootHOG` property of the orthoXML.
 
 The clustering is done by [MMseqs2](https://github.com/soedinglab/MMseqs2) `easy-cluster` by default, or by
-[DIAMOND](https://github.com/bbuchfink/diamond) (>= 2.1.9) with `--clusterer diamond-cluster` (`diamond cluster`) or
+[DIAMOND](https://github.com/bbuchfink/diamond) (>= 2.2.1) with `--clusterer diamond-cluster` (`diamond cluster`) or
 `--clusterer diamond-deepclust` (`diamond deepclust`, meant for distant homologs). The same options apply to all of
 them; unset, each tool keeps its own default:
 
@@ -444,7 +444,7 @@ them; unset, each tool keeps its own default:
 |---|---|---|---|
 | `--cluster_coverage` (0-1) | `-c` | `--member-cover` / `--mutual-cover` (in %) | 0.8 |
 | `--cluster_cov_mode` (`bidirectional` / `member`) | `--cov-mode 0` / `1` | `--mutual-cover` / `--member-cover` | mmseqs: bidirectional, diamond: member |
-| `--cluster_min_seq_id` (0-1) | `--min-seq-id` | `--approx-id` (in %, estimated from the bitscore) | 0, diamond-cluster: 0.5 |
+| `--cluster_min_seq_id` (0-1) | `--min-seq-id` | `--id` (in %) | 0; diamond-cluster: approx. 0.5 (`--approx-id`, estimated from the bitscore), replaced when set |
 | `--mmseqs_sensitivity` | `-s` (up to 7.5 finds more distant homologs) | - | 4 |
 
 With `--cluster_cov_mode member`, only the cluster member must be covered, so e.g. a fragment clusters with its

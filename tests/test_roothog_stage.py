@@ -170,7 +170,7 @@ def test_denovo_clusters_all_proteins(tmp_path, clusterer):
     partition = read_rhog_partition(out)
     assert frozenset({"sp|O67118|DNAK_AQUAE", "sp|P17821|DNAK_CHLTR", "sp|P47547|DNAK_MYCGE"}) in partition
     if clusterer == "mmseqs":
-        # the test proteomes have no orphans; diamond cluster (approx-id >= 50%) leaves 6 and
+        # the test proteomes have no orphans; diamond cluster (approx. identity >= 50%) leaves 6 and
         # deepclust 1 of the proteins unclustered
         assert sum(len(g) for g in partition) == 28
 

@@ -54,7 +54,8 @@ def fastoma_infer_roothogs():
     clust = parser.add_argument_group(
         "clustering", "options of the clustering; options that are not given keep the defaults of the clusterer, "
                       "which differ: mmseqs covers both sequences, diamond only the member, at least 0.8; "
-                      "diamond cluster requires an approximate identity of 0.5, mmseqs and diamond deepclust none")
+                      "diamond cluster requires an approximate identity of 0.5 (estimated from the bitscore), "
+                      "mmseqs and diamond deepclust none")
     clust.add_argument("--cluster-threads", type=int, help="number of threads (default: all cores)")
     clust.add_argument("--cluster-memory-limit",
                        help="memory limit, e.g. 6000M (mmseqs --split-memory-limit, diamond -M; neither is a hard "
@@ -66,8 +67,8 @@ def fastoma_infer_roothogs():
                        help="the coverage applies to both sequences (mmseqs --cov-mode 0, diamond --mutual-cover) "
                             "or only the cluster member (mmseqs --cov-mode 1, diamond --member-cover)")
     clust.add_argument("--cluster-min-seq-id", type=float,
-                       help="minimum sequence identity (0-1) (mmseqs --min-seq-id; diamond --approx-id, an "
-                            "identity estimated from the bitscore)")
+                       help="minimum sequence identity (0-1) of the alignment (mmseqs --min-seq-id, diamond --id, which "
+                            "replaces the approximate identity cutoff of diamond cluster; needs diamond >= 2.2.1)")
     clust.add_argument("--mmseqs-sensitivity", type=float,
                        help="sensitivity of mmseqs (mmseqs -s, default 4; up to 7.5 finds more distant homologs); "
                             "ignored for diamond")

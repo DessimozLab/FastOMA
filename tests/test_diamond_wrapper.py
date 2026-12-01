@@ -53,7 +53,7 @@ def test_options_are_passed_only_when_set(tmp_path):
     ({"cov_mode": "member", "coverage": 0.9}, ["--member-cover", "90"]),
     ({"cov_mode": "bidirectional", "coverage": 0.75}, ["--mutual-cover", "75"]),
     ({"cov_mode": "bidirectional"}, ["--mutual-cover", "80"]),   # needs a value: diamond's default coverage
-    ({"min_seq_id": 0.255}, ["--approx-id", "25.5"]),
+    ({"min_seq_id": 0.255}, ["--id", "25.5"]),
     ({}, []),
 ])
 def test_generic_options_are_translated(tmp_path, options, expected):
@@ -113,3 +113,21 @@ def test_cov_mode_means_the_same_for_all_clusterers(tmp_path, clusterer, cov_mod
     clusters = cluster_proteins(_dnak_and_fragment(), clusterer, threads=1, memory_limit="2G", coverage=0.8,
                                 cov_mode=cov_mode, tmp_dir=str(tmp_path))
     assert sorted([r.id for r in c] for c in clusters) == expected
+
+
+@pytest.mark.tools("diamond")
+def test_min_seq_id_replaces_the_approx_id_cutoff_of_cluster(tmp_path):
+    # a copy of DNAK_AQUAE with 37% identity: diamond cluster keeps it apart by its default approx-id
+    # cutoff of 50%, unless min_seq_id (--id) is set lower; with a higher min_seq_id it stays apart
+    import random
+    rng = random.Random(1)
+    aa = "ACDEFGHIKLMNPQRSTVWY"
+    seq = str(_dnak_and_fragment()[0].seq)
+    mutated = "".join(c if rng.random() < 0.4 else rng.choice(aa.replace(c, "")) for c in seq)
+    recs = [rec("orig", seq), rec("mut", mutated)]
+
+    def n_clusters(**opt):
+        return len(cluster_proteins(recs, "diamond-cluster", threads=1, memory_limit="1G", tmp_dir=str(tmp_path), **opt))
+    assert n_clusters() == 2
+    assert n_clusters(min_seq_id=0.2) == 1
+    assert n_clusters(min_seq_id=0.6) == 2

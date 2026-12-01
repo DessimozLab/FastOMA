@@ -90,7 +90,8 @@
           "type": "number",
           "minimum": 0,
           "maximum": 1,
-          "description": "Minimum sequence identity for the clustering (mmseqs --min-seq-id; diamond --approx-id, estimated from the bitscore; default 0, diamond-cluster 0.5)"
+          "description": "Minimum sequence identity of the alignment for the clustering (mmseqs --min-seq-id, diamond --id; default 0)",
+          "help": "Unset, diamond-cluster still requires an approximate identity of 50% (diamond --approx-id, estimated from the bitscore); a value set here replaces it. diamond --id needs diamond >= 2.2.1."
         },
         "mmseqs_sensitivity": {
           "type": "number",
