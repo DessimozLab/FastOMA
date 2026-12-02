@@ -94,6 +94,11 @@ class ThreadBudgetTest(unittest.TestCase):
         with budget.threads() as n:
             self.assertEqual(n, total)
 
+    def test_zero_max_threads_means_one(self):
+        budget = ThreadBudget(4)
+        with budget.threads(max_threads=0) as n:
+            self.assertEqual(n, 1)
+
     def test_invalid_total(self):
         with self.assertRaises(ValueError):
             ThreadBudget(0)
@@ -105,6 +110,30 @@ class ThreadBudgetTest(unittest.TestCase):
                 budget.set_total(4)
         budget.set_total(4)
         self.assertEqual(budget.total, 4)
+
+
+class AvailableCpusTest(unittest.TestCase):
+    def test_cgroup_quota_limits_cpus(self):
+        with mock.patch.object(_wrappers, "_cgroup_cpu_quota", return_value=1):
+            self.assertEqual(_wrappers.available_cpus(), 1)
+
+    def test_no_quota_uses_affinity(self):
+        with mock.patch.object(_wrappers, "_cgroup_cpu_quota", return_value=None):
+            self.assertGreaterEqual(_wrappers.available_cpus(), 1)
+
+    def test_cgroup_v2_quota_is_parsed(self):
+        files = {"/sys/fs/cgroup/cpu.max": "250000 100000\n"}
+
+        def fake_open(path, *a, **kw):
+            if path in files:
+                return mock.mock_open(read_data=files[path])()
+            raise FileNotFoundError(path)
+
+        with mock.patch("builtins.open", side_effect=fake_open):
+            self.assertEqual(_wrappers._cgroup_cpu_quota(), 3)
+        files["/sys/fs/cgroup/cpu.max"] = "max 100000\n"
+        with mock.patch("builtins.open", side_effect=fake_open):
+            self.assertIsNone(_wrappers._cgroup_cpu_quota())
 
 
 def _msa(*seqs, prefix):
@@ -144,8 +173,70 @@ class ToolThreadsTest(unittest.TestCase):
     def test_fasttree_omp_threads(self):
         msa = _msa("MKVLAAGIVALLA", "MKVLAAGIVGLLA", "MKILAAGLVALLS", "MRVLAAGIVALLS", prefix="p")
         _wrappers.infer_gene_tree(msa)
-        env = self.calls[-1][1]
-        self.assertEqual(env["OMP_NUM_THREADS"], str(min(3, _wrappers.fasttree_max_threads)))
+        args, env = self.calls[-1]
+        if _wrappers._fasttree_uses_openmp(args[0]):
+            self.assertEqual(env["OMP_NUM_THREADS"], str(min(3, _wrappers.fasttree_max_threads)))
+        else:
+            self.assertEqual(env["OMP_NUM_THREADS"], "1")
+
+    @unittest.skipIf(shutil.which("FastTree") is None, "FastTree not available")
+    def test_single_threaded_fasttree_reserves_one_thread(self):
+        msa = _msa("MKVLAAGIVALLA", "MKVLAAGIVGLLA", "MKILAAGLVALLS", "MRVLAAGIVALLS", prefix="p")
+        with mock.patch.object(_wrappers, "_fasttree_uses_openmp", return_value=False):
+            _wrappers.infer_gene_tree(msa)
+        self.assertEqual(self.calls[-1][1]["OMP_NUM_THREADS"], "1")
+
+
+class ConcurrentLevelsTest(unittest.TestCase):
+    """infer_hogs_concurrent runs as many levels at once as the budget has threads and stops on errors."""
+
+    def setUp(self):
+        from FastOMA import _infer_subhog
+        self.mod = _infer_subhog
+        budget = mock.patch.object(_wrappers, "thread_budget", ThreadBudget(32))
+        budget.start()
+        self.addCleanup(budget.stop)
+        # a wide tree: 16 leaves under 8 internal nodes under a root
+        from ete3 import Tree
+        inner = ",".join(f"(L{i}a,L{i}b)N{i}" for i in range(8))
+        self.tree = Tree(f"({inner})root;", format=1)
+
+    def test_level_concurrency_follows_thread_budget(self):
+        lock = threading.Lock()
+        running = [0]
+        peak = [0]
+
+        def level(*args):
+            with lock:
+                running[0] += 1
+                peak[0] = max(peak[0], running[0])
+            time.sleep(0.05)
+            with lock:
+                running[0] -= 1
+
+        with mock.patch.object(self.mod, "singletone_hog_", side_effect=lambda *a: None), \
+                mock.patch.object(self.mod, "infer_hogs_this_level", side_effect=level):
+            self.mod.infer_hogs_concurrent(self.tree, "r", "p", "f", None)
+        # all 8 independent levels run at once with 32 threads (no fixed cap, e.g. the former 6)
+        self.assertEqual(peak[0], 8)
+
+    def test_failure_cancels_queued_levels(self):
+        started = []
+
+        def level(node, *args):
+            started.append(node.name)
+            time.sleep(0.05)
+            if node.name == "N0":
+                raise RuntimeError("boom")
+
+        with mock.patch.object(self.mod, "singletone_hog_", side_effect=lambda *a: None), \
+                mock.patch.object(self.mod, "infer_hogs_this_level", side_effect=level), \
+                mock.patch.object(_wrappers, "thread_budget", ThreadBudget(1)):
+            with self.assertRaises(RuntimeError):
+                self.mod.infer_hogs_concurrent(self.tree, "r", "p", "f", None)
+        # with a single worker, the levels queued behind the failing one are never started
+        self.assertNotIn("root", started)
+        self.assertLessEqual(len(started), 2, started)
 
 
 if __name__ == "__main__":

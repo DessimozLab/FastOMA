@@ -24,6 +24,10 @@ All notable changes to FastOMA. Changes that alter the inferred orthology are li
   `CompletenessScore`. Each score can be turned off with `--disable_completeness_score`,
   `--disable_implied_losses_score` and `--disable_tcs_score`.
 - `utils/generate_splice_file_Ensembl.py`, which writes splice files from Ensembl proteomes.
+- `fastoma-infer-subhogs --threads`: the number of threads shared by the taxonomic levels inferred
+  in parallel and the mafft/FastTree runs. The pipeline sets it to the cpus of the task. Run on its
+  own, it defaults to the cpus the process may use, respecting affinity masks (e.g. slurm,
+  `taskset`) and cgroup cpu quotas (e.g. `docker --cpus`, Kubernetes limits).
 
 ### Changed output
 - **Splice genes without any OMAmer hit keep their longest isoform**, no longer the first one listed
@@ -46,6 +50,22 @@ All notable changes to FastOMA. Changes that alter the inferred orthology are li
   runs (#131).
 
 ### Fixed
+- **mafft and FastTree no longer use more threads than the job was given.** mafft ran with
+  `--thread -1` (all cores of the machine) and OpenMP builds of FastTree used all cores, in up to 6
+  taxonomic levels at once, so a `hog_big` task with 4 cpus could run up to 6 times as many threads as the machine has
+  cores. Now the
+  task's cpus are one shared budget (see `--threads` above):
+  - the taxonomic levels are inferred in parallel by as many workers as there are threads (before:
+    always 6);
+  - each mafft/FastTree call takes a fair share of the free threads (at most 8 for mafft, 4 for
+    FastTree) for as long as it runs: one thread near the leaves, more near the root where few
+    large alignments remain. FastTree builds without OpenMP get a single thread;
+  - when a level fails, the levels still waiting are cancelled, so the task fails right away.
+- **Resources of `hog_big`:** it now requests 4 cpus (before, the generic `process.cpus` of 1
+  applied) and 512 MB more memory per cpu, for the mafft/FastTree processes that run at the same
+  time. The cpus are set with `withName: "hog_big"` in `conf/base.config`, which takes precedence
+  over a generic `process.cpus` or a `withLabel` selector, so a custom config must also use
+  `withName: "hog_big"` to change them.
 - If the proteome folder (`proteome/` in `--input`, or `--proteome_folder`) was a symbolic link,
   the run stopped after `check_input` and still reported success: no proteome was found in it.
   Symlinked folders work now, and a proteome folder without `.fa`/`.fasta` files stops the run

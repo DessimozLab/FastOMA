@@ -196,14 +196,18 @@ def infer_hogs_concurrent(species_tree, rhogid, pickles_subhog_folder_all, rhogs
     """
 
     pending_futures = {}
-    # one worker per thread of the budget; the external tools started by the workers share the same budget
+    # one worker per thread of the budget; the external tools started by the workers share the same budget.
+    # A level is only submitted once all its children are done (their results are pickled to disk), so the
+    # levels running at the same time hold disjoint sets of genes: their MSAs and gene trees together are
+    # bounded by the size of the rootHOG, not by the number of workers.
     with concurrent.futures.ThreadPoolExecutor(max_workers=_wrappers.thread_budget.total) as executor:
         for node in species_tree.traverse(strategy="preorder"):
             node.dependencies_fulfilled = set()  # a set
             # node.infer_submitted = False
             if node.is_leaf():
-                # submit the leaf node (extant species) to build HOGs to threadpool
-                future_id = executor.submit(_as_budget_worker, singletone_hog_, node, rhogid, pickles_subhog_folder_all, rhogs_fa_folder)
+                # submit the leaf node (extant species) to build HOGs to threadpool. Leaves run no external
+                # tool, so they do not count as budget workers and do not shrink the share of the other levels
+                future_id = executor.submit(singletone_hog_, node, rhogid, pickles_subhog_folder_all, rhogs_fa_folder)
                 pending_futures[future_id] = node.name
 
         while len(pending_futures) > 0:
@@ -218,9 +222,12 @@ def infer_hogs_concurrent(species_tree, rhogid, pickles_subhog_folder_all, rhogs
                         future_id.result()
                     except (concurrent.futures.CancelledError, concurrent.futures.TimeoutError) as e:
                         logger.error("subhog inference for node %s is terminated (%s)", species_node_name, str(e))
+                        # don't let the queued levels run before the error propagates
+                        executor.shutdown(wait=False, cancel_futures=True)
                         raise
                     except Exception as e:
                         logger.exception("subhog inference for node %s failed with %s", species_node_name, str(e))
+                        executor.shutdown(wait=False, cancel_futures=True)
                         raise
 
                     # store future_id for later removal (thread-safe) from pending_futures
