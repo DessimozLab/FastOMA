@@ -42,13 +42,13 @@ def cluster_sequences(records, executable=DEFAULT_EXECUTABLE, threads=None, memo
     Raises WrapperError if mmseqs fails; its exit_code is that of mmseqs, or 128 + signal number if
     mmseqs was killed (e.g. out of memory), so the caller can exit with it and Nextflow can retry
     the task with more resources."""
+    check_cov_mode(cov_mode)
     records = list(records)
     if not records:
         return []
     path = shutil.which(executable)
     if path is None:
         raise WrapperError(f"{executable} not found on the PATH")
-    check_cov_mode(cov_mode)
     options = {"--threads": threads, "-c": coverage, "-s": sensitivity, "--min-seq-id": min_seq_id,
                "--cov-mode": MMSEQS_COV_MODE.get(cov_mode), "--split-memory-limit": memory_limit}
     with tempfile.TemporaryDirectory(prefix="mmseqs_", dir=tmp_dir or os.getcwd()) as work:

@@ -72,9 +72,15 @@ def run(cmd, tool):
 
 def read_clusters(cluster_tsv, records):
     """clusters of a "representative <TAB> member" file, with the index ids mapped back to records."""
+    # mmseqs lists the representative first in its cluster, diamond lists the lines in member order;
+    # put the representative first in both cases
     clusters = {}
     with open(cluster_tsv) as fh:
         for line in fh:
             rep, member = line.split()
-            clusters.setdefault(rep, []).append(records[int(member)])
+            members = clusters.setdefault(rep, [])
+            if member == rep:
+                members.insert(0, records[int(member)])
+            else:
+                members.append(records[int(member)])
     return list(clusters.values())

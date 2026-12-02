@@ -791,12 +791,12 @@ def collect_unmapped_singleton(rhogs_prots, unmapped, prot_recs_all, unmapped_si
     return singleton_unmapped_recs
 
 
-def write_clusters(clusters, address_rhogs_folder, min_rhog_size):
-    """write the clusters (lists of SeqRecords, e.g. from mmseqs) with at least min_rhog_size proteins
-    of at least two species as rootHOG files HOG_clust<n>.fa, n starting at 10000.
+def write_clusters(clusters, address_rhogs_folder, min_rhog_size, source="mmseqs"):
+    """write the clusters (lists of SeqRecords, e.g. from mmseqs or diamond) with at least min_rhog_size
+    proteins of at least two species as rootHOG files HOG_clust<n>.fa, n starting at 10000.
 
     Clusters of a single species are discarded: genes from the same species tend to cluster together.
-    Returns the number of rootHOGs written."""
+    `source` (the clusterer) is recorded in the protein trace. Returns the number of rootHOGs written."""
     cluster_iter = 10000
     for cluster in clusters:
         member_ids = [rec.id for rec in cluster]
@@ -805,7 +805,7 @@ def write_clusters(clusters, address_rhogs_folder, min_rhog_size):
             if len(species_names) > 1:
                 SeqIO.write(cluster, os.path.join(address_rhogs_folder, f"HOG_clust{cluster_iter}.fa"), "fasta")
                 for member in member_ids:
-                    ptrace.member_event(member, "infer_roothogs", "roothog_written", f"clust{cluster_iter}", f"size={len(member_ids)} source=linclust")
+                    ptrace.member_event(member, "infer_roothogs", "roothog_written", f"clust{cluster_iter}", f"size={len(member_ids)} source={source}")
                 cluster_iter += 1
             else:
                 for member in member_ids:

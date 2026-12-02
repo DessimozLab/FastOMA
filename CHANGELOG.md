@@ -15,7 +15,8 @@ All notable changes to FastOMA. Changes that alter the inferred orthology are li
   with OMAmer, e.g. for simulated proteomes. OMAmer is not run, and its database is not needed.
 - `--clusterer`: the proteins without OMAmer placement and the singletons (with `--denovo`: all
   proteins) can be clustered with diamond (`diamond-cluster` or `diamond-deepclust`) instead of
-  mmseqs (`mmseqs`, the default).
+  mmseqs (`mmseqs`, the default). If diamond is chosen but not installed, the input check stops the
+  run; a missing mmseqs still only skips this clustering, with a warning.
 - `--cluster_coverage`, `--cluster_cov_mode` (`bidirectional` or `member`), `--cluster_min_seq_id`
   and `--mmseqs_sensitivity` set the clustering, translated to the options of mmseqs or diamond
   (the identity of the alignment in both: mmseqs `--min-seq-id`, diamond `--id`, >= 2.2.1).

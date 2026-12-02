@@ -32,6 +32,14 @@ def test_clusters_records_with_uniprot_ids(tmp_path, workflow):
     assert os.listdir(tmp_path) == []  # temporary files removed
 
 
+def test_representative_comes_first(tmp_path):
+    # diamond writes the lines in member order, so a representative can come after its members
+    exe = fake_diamond(tmp_path, 'printf "2\\t0\\n2\\t1\\n2\\t2\\n3\\t3\\n" > "$5"')
+    recs = [rec(name, SEQ_A) for name in "abcd"]
+    clusters = cluster_sequences_diamond(recs, executable=exe, tmp_dir=str(tmp_path))
+    assert [[r.id for r in c] for c in clusters] == [["c", "a", "b"], ["d"]]
+
+
 def test_no_records_does_not_run_diamond(tmp_path):
     assert cluster_sequences_diamond([], executable=fake_diamond(tmp_path, "exit 1")) == []
     assert not (tmp_path / "args.txt").exists()

@@ -3,7 +3,7 @@ import sys
 
 from . import _utils_roothog, logger
 from .zoo.wrappers import WrapperError
-from .zoo.wrappers.clusterers import CLUSTERERS, COV_MODES, cluster_proteins, find_clusterer
+from .zoo.wrappers.clusterers import CLUSTERERS, COV_MODES, DEFAULT_CLUSTERER, cluster_proteins, find_clusterer
 from . import _protein_trace
 from . import __version__ as fastoma_version
 from .logging_setup import setup_logging
@@ -47,7 +47,7 @@ def fastoma_infer_roothogs():
     parser.add_argument("--denovo", action="store_true",
                         help="infer the rootHOGs by de-novo clustering of all proteins (see --clusterer) instead of "
                              "OMAmer placements (e.g. for simulated data); --hogmap is ignored")
-    parser.add_argument("--clusterer", choices=CLUSTERERS, default="mmseqs",
+    parser.add_argument("--clusterer", choices=CLUSTERERS, default=DEFAULT_CLUSTERER,
                         help="tool that clusters the unmapped proteins and the singletons (with --denovo: all "
                              "proteins): mmseqs easy-cluster, diamond cluster or diamond deepclust "
                              "(default: mmseqs)")
@@ -90,11 +90,14 @@ def fastoma_infer_roothogs():
     prot_recs_all = _utils_roothog.add_species_name_prot_id(prot_recs_lists)
 
     clusterer_path = find_clusterer(conf.clusterer)
+    # without the default mmseqs, clustering the unmapped proteins and singletons is skipped (see below);
+    # a clusterer chosen explicitly, or needed for --denovo, must exist
+    if not clusterer_path and (conf.denovo or conf.clusterer != DEFAULT_CLUSTERER):
+        logger.error("%s with --clusterer %s needs %s, which is not on the PATH.",
+                     "De-novo clustering (--denovo)" if conf.denovo else "Clustering the unmapped proteins",
+                     conf.clusterer, conf.clusterer.split("-")[0])
+        sys.exit(1)
     if conf.denovo:
-        if not clusterer_path:
-            logger.error("De-novo clustering (--denovo) with --clusterer %s needs %s, which is not on the PATH.",
-                         conf.clusterer, conf.clusterer.split("-")[0])
-            sys.exit(1)
         logger.info("De-novo clustering: all proteins are clustered with %s, no OMAmer placements", conf.clusterer)
         hogmaps, unmapped = _utils_roothog.denovo_unmapped(prot_recs_lists)
     else:
@@ -149,7 +152,8 @@ def fastoma_infer_roothogs():
             # e.g. killed because it ran out of memory: pass the exit code on, so Nextflow can retry the task
             logger.error("%s", e)
             sys.exit(e.exit_code)
-        num_clusters = _utils_roothog.write_clusters(clusters, conf.out_rhog_folder, min_rhog_size)
+        num_clusters = _utils_roothog.write_clusters(clusters, conf.out_rhog_folder, min_rhog_size,
+                                                     source=conf.clusterer)
         logger.info("%d of %d %s clusters written as rootHOGs", num_clusters, len(clusters), conf.clusterer)
     else:
         logger.warning("%s not available, skipping clustering of unmapped and singletons", conf.clusterer)

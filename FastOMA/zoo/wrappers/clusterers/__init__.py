@@ -6,6 +6,7 @@ from .diamond import cluster_sequences_diamond, find_diamond
 
 # --clusterer choices of fastoma-infer-roothogs / fastoma-check-input
 CLUSTERERS = ("mmseqs", "diamond-cluster", "diamond-deepclust")
+DEFAULT_CLUSTERER = "mmseqs"
 
 
 def find_clusterer(clusterer):
