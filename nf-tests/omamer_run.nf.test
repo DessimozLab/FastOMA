@@ -13,6 +13,7 @@ nextflow_process {
                 """
                 input[0] = Channel.of(
                     tuple(
+                        "AQUAE.fa",
                         file("${projectDir}/testdata/in_folder/proteome/AQUAE.fa"),
                         file("${projectDir}/testdata/test.h5"),
                         file("${projectDir}/nf-tests/helpers/empty_hogmap_in"),
@@ -41,6 +42,7 @@ nextflow_process {
                 """
                 input[0] = Channel.of(
                     tuple(
+                        "AQUAE.fa",
                         file("${projectDir}/testdata/in_folder/proteome/AQUAE.fa"),
                         file("${projectDir}/testdata/test.h5"),
                         file("${projectDir}/nf-tests/helpers/precomputed_hogmap_in"),
