@@ -94,7 +94,7 @@ process check_input{
   publishDir params.output_folder, mode: 'copy'
 
   input:
-    path proteome_folder
+    tuple val(proteome_names), path(proteome_files, stageAs: 'proteome_files/?/*')
     path hogmap_folder
     path species_tree
     path omamerdb
@@ -104,7 +104,8 @@ process check_input{
     val "check_completed"
   script:
     """
-    fastoma-check-input --proteomes ${proteome_folder} \
+    ${linkProteomeFolder(proteome_names, proteome_files)}
+    fastoma-check-input --proteomes proteome \
                         --species-tree ${species_tree} \
                         --out-tree species_tree_checked.nwk \
                         --splice ${splice_folder} \
@@ -119,22 +120,23 @@ process check_input{
 
 process omamer_run{
   label "process_single"
-  tag "$proteome"
+  tag "$proteome_name"
 
   publishDir params.hogmap_folder, mode: 'copy'
 
   input:
-  tuple path(proteome), path(omamer_db), path(precomputed_hogmap_folder), val(ready)
+  // proteome: the real path of the proteome file, proteome_name: its name in the proteome folder
+  tuple val(proteome_name), path(proteome), path(omamer_db), path(precomputed_hogmap_folder), val(ready)
 
   output:
   path "*.hogmap"
 
   script:
   """
-    if [ -f ${precomputed_hogmap_folder}/${proteome}.hogmap ] ; then
-        cp ${precomputed_hogmap_folder}/${proteome}.hogmap  ${proteome}.hogmap
+    if [ -f ${precomputed_hogmap_folder}/${proteome_name}.hogmap ] ; then
+        cp ${precomputed_hogmap_folder}/${proteome_name}.hogmap  ${proteome_name}.hogmap
     else
-        omamer search -n 10 --db ${omamer_db} --query ${proteome} --out ${proteome}.hogmap
+        omamer search -n 10 --db ${omamer_db} --query ${proteome} --out ${proteome_name}.hogmap
     fi
   """
 }
@@ -147,7 +149,7 @@ process infer_roothogs{
 
   input:
     path hogmaps, stageAs: "hogmaps/*"
-    path proteome_folder
+    tuple val(proteome_names), path(proteome_files, stageAs: 'proteome_files/?/*')
     path splice_folder
     val  nr_species       // these two size the memory request (conf/base.config)
     val  proteome_bytes
@@ -163,7 +165,8 @@ process infer_roothogs{
     // "Cannot fit databases" even for a few sequences (with less task memory, e.g. a custom config, mmseqs can
     // exceed it); for diamond (-M) it is not a hard limit either
     """
-       fastoma-infer-roothogs  --proteomes ${proteome_folder} \
+       ${linkProteomeFolder(proteome_names, proteome_files)}
+       fastoma-infer-roothogs  --proteomes proteome \
                                --hogmap hogmaps \
                                --splice ${splice_folder} \
                                --out-rhog-folder "omamer_rhogs" \
@@ -335,7 +338,7 @@ process protein_trace {
   publishDir params.output_folder, mode: 'copy'
 
   input:
-    path proteome_folder
+    tuple val(proteome_names), path(proteome_files, stageAs: 'proteome_files/?/*')
     path events, stageAs: "events/*"
     path roothogs_tsv
     val  id_transform
@@ -347,7 +350,8 @@ process protein_trace {
 
   script:
     """
-        python -m FastOMA.protein_trace --proteomes ${proteome_folder} \
+        ${linkProteomeFolder(proteome_names, proteome_files)}
+        python -m FastOMA.protein_trace --proteomes proteome \
                                         --events events/ \
                                         --roothog-tsv ${roothogs_tsv} \
                                         --id-transform ${id_transform}
@@ -380,7 +384,7 @@ process fastoma_report {
   input:
     path notebook
     path orthoxml
-    path proteome_folder
+    tuple val(proteome_names), path(proteome_files, stageAs: 'proteome_files/?/*')
     path species_tree_checked
 
   output:
@@ -395,11 +399,12 @@ process fastoma_report {
         >&2 echo "Ensure you have installed fastoma with the 'report' feature\n (e.g. pip install fastoma[report])"
         exit 1
     fi
+    ${linkProteomeFolder(proteome_names, proteome_files)}
     papermill $notebook \
               report.ipynb \
               -p output_folder "./" \
               -p min_sequence_length ${params.min_sequence_length} \
-              -p proteome_folder "$proteome_folder"
+              -p proteome_folder proteome
 
     jupyter nbconvert --to html report.ipynb
     """
@@ -433,6 +438,19 @@ def resolveFolderParam(input_root_ch, param_value, default_subdir, required=true
     } else {
         return resolveSubPath(input_root_ch, default_subdir, 'dir', required)
     }
+}
+
+
+// Shell commands that rebuild the proteome folder as `proteome/` in the task directory, from the proteome
+// files staged with `tuple val(names), path(files, stageAs: 'proteome_files/?/*')`.
+// The files are staged by their real path, not through the proteome folder: a container only mounts the
+// folders of the staged inputs, so proteome files that are symlinks to files elsewhere were not readable
+// inside the container (singularity/docker). They keep their name in the proteome folder, e.g. if
+// ANOGA.fa is a symlink to UP000007062_7165.fasta.
+def linkProteomeFolder(names, files) {
+    def staged = [files].flatten()   // a single file is not a list
+    def links = [names, staged].transpose().collect { name, f -> "ln -s '../${f}' 'proteome/${name}'" }
+    return (["mkdir proteome"] + links).join("\n")
 }
 
 
@@ -537,8 +555,14 @@ workflow {
             // otherwise all later steps get no input and the run ends "successfully" after check_input
             error "No proteome files (*.fa or *.fasta) found in ${proteomeDir}"
         }
-        return fastas
+        // [name in the proteome folder, real path]: the real path, so that the container mounts the folder
+        // of the actual file, also if the proteome file is a symlink to a file elsewhere
+        return fastas.collect { f -> [f.name, f.toRealPath()] }
     }
+    // all proteomes, as [names, real paths], for the steps that read the whole proteome folder
+    proteome_set = proteomes
+        .toSortedList { a, b -> a[0] <=> b[0] }
+        .map { pairs -> pairs.transpose() }
 
     // Static channels
     // de-novo clustering does not use OMAmer: a placeholder, so that the (default: remote, 7.7 GB) db is
@@ -548,7 +572,7 @@ workflow {
     notebook = Channel.fromPath("$workflow.projectDir/FastOMA/fastoma_notebook_stat.ipynb", type: "file", checkIfExists: true).first()
 
     // Run the pipeline
-    (species_tree_checked, ready_input_check) = check_input(proteome_folder, hogmap_in, species_tree, omamerdb, splice_folder)
+    (species_tree_checked, ready_input_check) = check_input(proteome_set, hogmap_in, species_tree, omamerdb, splice_folder)
     if (params.denovo.toString().toBoolean()) {
         // no hogmaps; infer_roothogs clusters all proteins with mmseqs (after check_input succeeded)
         hogmaps = ready_input_check.map { [] }
@@ -560,9 +584,9 @@ workflow {
         hogmaps = omamer_run(omamer_input_channel).collect()
     }
     nr_species = proteomes.count()
-    proteome_bytes = proteomes.map { f -> f.size() }.sum()
+    proteome_bytes = proteomes.map { _name, f -> f.size() }.sum()
 
-    (omamer_rhogs, gene_id_dic_xml, ready_infer_roothogs) = infer_roothogs(hogmaps, proteome_folder, splice_folder,
+    (omamer_rhogs, gene_id_dic_xml, ready_infer_roothogs) = infer_roothogs(hogmaps, proteome_set, splice_folder,
                                                                            nr_species, proteome_bytes)
 
     (rhogs_rest_batches, rhogs_big_batches) = batch_roothogs(omamer_rhogs)
@@ -578,14 +602,14 @@ workflow {
             .flatten()
             .collect()
             .set { all_protein_events }
-        protein_trace(proteome_folder, all_protein_events, rootHOGs_tsv, params.fasta_header_id_transformer)
+        protein_trace(proteome_set, all_protein_events, rootHOGs_tsv, params.fasta_header_id_transformer)
     }
     c = nr_species.branch{ n->
         TRUE: (n<=25 || params.force_pairwise_ortholog_generation.toString().toBoolean())
         FALSE: n>25
     }
     extract_pairwise_ortholog_relations(orthoxml_file, c.TRUE)
-    fastoma_report(notebook, orthoxml_file, proteome_folder, species_tree_checked)
+    fastoma_report(notebook, orthoxml_file, proteome_set, species_tree_checked)
 
 
   workflow.onComplete = {
