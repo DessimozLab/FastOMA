@@ -424,21 +424,49 @@ Let's save the planet together with
 [green computational Biology](https://journals.plos.org/ploscompbiol/article?id=10.1371/journal.pcbi.1009324). 
 
 ### De-novo gene families without OMAmer
-OMAmer places the proteins into the gene families of the OMA database. For proteomes that are not related to
-real proteins, e.g. simulated data, this makes little sense. With `--denovo`, OMAmer is not run (and the OMAmer
-database is neither needed nor downloaded); instead all proteins are clustered with
-[MMseqs2](https://github.com/soedinglab/MMseqs2) `easy-cluster`, and each cluster that contains proteins of at least
-two species becomes a rootHOG:
+By default, FastOMA finds the gene families (rootHOGs) by placing every protein into the families of the OMA
+database with OMAmer. This works well as long as the database covers the input species. It works poorly, or not at
+all, in two situations:
+
+- **Little coverage in the OMAmer database**: the species belong to a clade with few or no close relatives in OMA,
+  or have many lineage-specific genes. Many proteins then get no OMAmer placement (`N/A` in the hogmap files), and
+  families that are absent from OMA are only found by clustering the leftovers.
+- **Simulated datasets**: the proteins are not related to real proteins at all, so placing them into OMA families
+  makes no sense.
+
+In these cases, use `--denovo`: OMAmer is not run (and the OMAmer database is neither needed nor downloaded).
+Instead, all proteins are clustered by sequence similarity, and each cluster with proteins from at least two species
+becomes a rootHOG:
 ```
 nextflow run dessimozlab/FastOMA -profile docker --input in_folder --output_folder out_folder --denovo
 ```
-FastOMA does not merge rootHOGs later on, so a gene family that the clustering splits stays split. The rootHOGs are
-named `HOG:clust<number>` in the `OMAmerRootHOG` property of the orthoXML.
+Compared with OMAmer, keep in mind:
+- FastOMA does not merge rootHOGs later on, so a gene family that the clustering splits stays split. With OMAmer,
+  alternative placements are used to merge split families.
+- The clustering compares the proteins with each other, so its runtime and memory grow with the size of the dataset;
+  for many large proteomes, OMAmer is faster.
 
-The clustering uses the mmseqs defaults unless set with `--mmseqs_coverage` (`-c`, default 0.8),
-`--mmseqs_cov_mode` (`--cov-mode`, default 0), `--mmseqs_sensitivity` (`-s`, default 4; up to 7.5 finds more distant
-homologs) and `--mmseqs_min_seq_id` (`--min-seq-id`, default 0). These options also apply without `--denovo`,
-to the clustering of the proteins that OMAmer could not place.
+The rootHOGs are named `HOG:clust<number>` in the `OMAmerRootHOG` property of the orthoXML.
+
+The clustering is done by [MMseqs2](https://github.com/soedinglab/MMseqs2) `easy-cluster` by default, or by
+[DIAMOND](https://github.com/bbuchfink/diamond) (>= 2.2.1) with `--clusterer diamond-cluster` (`diamond cluster`) or
+`--clusterer diamond-deepclust` (`diamond deepclust`, meant for distant homologs):
+```
+nextflow run dessimozlab/FastOMA -profile docker --input in_folder --output_folder out_folder --denovo --clusterer diamond-deepclust
+```
+The same options apply to all clusterers. If an option is not set, each tool keeps its own default, and these
+defaults differ, so set them explicitly to compare clusterers:
+
+| option | mmseqs | diamond | default |
+|---|---|---|---|
+| `--cluster_coverage` (0-1) | `-c` | `--member-cover` / `--mutual-cover` (in %) | 0.8 |
+| `--cluster_cov_mode` (`bidirectional` / `member`) | `--cov-mode 0` / `1` | `--mutual-cover` / `--member-cover` | mmseqs: bidirectional, diamond: member |
+| `--cluster_min_seq_id` (0-1) | `--min-seq-id` | `--id` (in %) | 0; diamond-cluster: approx. 0.5 (`--approx-id`, estimated from the bitscore), replaced when set |
+| `--mmseqs_sensitivity` | `-s` (up to 7.5 finds more distant homologs) | - | 4 |
+
+With `--cluster_cov_mode member`, only the cluster member must be covered, so e.g. a fragment clusters with its
+full-length protein. `--clusterer` and these options also apply without `--denovo`, to the clustering of the proteins
+that OMAmer could not place.
 
 
 ### Run on a cluster 

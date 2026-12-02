@@ -111,6 +111,7 @@ process check_input{
                         --hogmap ${hogmap_folder} \
                         --omamer_db ${omamerdb} \
                         ${ params.denovo.toString().toBoolean() ? "--denovo" : "" } \
+                        --clusterer ${params.clusterer} \
                         -vv
     """
 }
@@ -158,8 +159,9 @@ process infer_roothogs{
     path "protein_events_*.events", optional: true, emit: protein_events
 
   script:
-    // mmseqs gets 60% of the task memory, at least 2 GB: below ~1.1 GB its prefilter stops with "Cannot fit
-    // databases" even for a few sequences (with less task memory, e.g. a custom config, mmseqs can exceed it)
+    // the clustering gets 60% of the task memory, at least 2 GB: below ~1.1 GB the mmseqs prefilter stops with
+    // "Cannot fit databases" even for a few sequences (with less task memory, e.g. a custom config, mmseqs can
+    // exceed it); for diamond (-M) it is not a hard limit either
     """
        fastoma-infer-roothogs  --proteomes ${proteome_folder} \
                                --hogmap hogmaps \
@@ -167,12 +169,13 @@ process infer_roothogs{
                                --out-rhog-folder "omamer_rhogs" \
                                --min-sequence-length ${params.min_sequence_length} \
                                ${ params.denovo.toString().toBoolean() ? "--denovo" : "" } \
-                               --mmseqs-threads ${task.cpus} \
-                               ${ task.memory ? "--mmseqs-split-memory-limit ${Math.max(2048L, (task.memory.toMega() * 0.6) as long)}M" : "" } \
-                               ${ params.mmseqs_coverage != null ? "--mmseqs-coverage ${params.mmseqs_coverage}" : "" } \
-                               ${ params.mmseqs_cov_mode != null ? "--mmseqs-cov-mode ${params.mmseqs_cov_mode}" : "" } \
+                               --clusterer ${params.clusterer} \
+                               --cluster-threads ${task.cpus} \
+                               ${ task.memory ? "--cluster-memory-limit ${Math.max(2048L, (task.memory.toMega() * 0.6) as long)}M" : "" } \
+                               ${ params.cluster_coverage != null ? "--cluster-coverage ${params.cluster_coverage}" : "" } \
+                               ${ params.cluster_cov_mode != null ? "--cluster-cov-mode ${params.cluster_cov_mode}" : "" } \
+                               ${ params.cluster_min_seq_id != null ? "--cluster-min-seq-id ${params.cluster_min_seq_id}" : "" } \
                                ${ params.mmseqs_sensitivity != null ? "--mmseqs-sensitivity ${params.mmseqs_sensitivity}" : "" } \
-                               ${ params.mmseqs_min_seq_id != null ? "--mmseqs-min-seq-id ${params.mmseqs_min_seq_id}" : "" } \
                                ${ params.protein_trace.toString().toBoolean() ? "--protein-trace" : "" } \
                                -vv
     """

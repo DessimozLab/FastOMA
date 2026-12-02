@@ -154,18 +154,25 @@ def test_synthetic_minor_isoforms_not_clustered(synthetic_run):
 
 
 @pytest.mark.slow
-@pytest.mark.tools("mmseqs")
-def test_denovo_clusters_all_proteins(tmp_path):
-    # no hogmap at all: every protein goes to the mmseqs clustering
+@pytest.mark.parametrize("clusterer", [
+    pytest.param("mmseqs", marks=pytest.mark.tools("mmseqs")),
+    pytest.param("diamond-cluster", marks=pytest.mark.tools("diamond")),
+    pytest.param("diamond-deepclust", marks=pytest.mark.tools("diamond")),
+])
+def test_denovo_clusters_all_proteins(tmp_path, clusterer):
+    # no hogmap at all: every protein goes to the clustering
     cmd = [sys.executable, "-m", "FastOMA.infer_roothogs", "--proteomes", str(TESTDATA_DIR / "in_folder" / "proteome"),
-           "--denovo", "--out-rhog-folder", "omamer_rhogs"]
+           "--denovo", "--clusterer", clusterer, "--out-rhog-folder", "omamer_rhogs"]
     subprocess.run(cmd, cwd=tmp_path, check=True, capture_output=True, env=dict(os.environ, PYTHONHASHSEED="0"))
     out = tmp_path / "omamer_rhogs"
     assert len(fasta_ids(tmp_path / "singleton_unmapped.fa")) == 28
     assert all(f.name.startswith("HOG_clust") for f in out.glob("*.fa"))
     partition = read_rhog_partition(out)
     assert frozenset({"sp|O67118|DNAK_AQUAE", "sp|P17821|DNAK_CHLTR", "sp|P47547|DNAK_MYCGE"}) in partition
-    assert sum(len(g) for g in partition) == 28   # the test proteomes have no orphans
+    if clusterer == "mmseqs":
+        # the test proteomes have no orphans; diamond cluster (approx. identity >= 50%) leaves 6 and
+        # deepclust 1 of the proteins unclustered
+        assert sum(len(g) for g in partition) == 28
 
 
 @pytest.mark.slow
@@ -201,15 +208,16 @@ def test_denovo_with_splice_keeps_the_longest_isoform(tmp_path):
     assert not any("LEPA_frag" in g for g in partition)
 
 
-def test_killed_mmseqs_exit_code_is_passed_on(tmp_path):
-    # mmseqs killed (e.g. out of memory): infer-roothogs exits with 128+9, so Nextflow retries the task
+@pytest.mark.parametrize("clusterer", ["mmseqs", "diamond-deepclust"])
+def test_killed_clusterer_exit_code_is_passed_on(tmp_path, clusterer):
+    # clusterer killed (e.g. out of memory): infer-roothogs exits with 128+9, so Nextflow retries the task
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    fake = bin_dir / "mmseqs"
+    fake = bin_dir / clusterer.split("-")[0]
     fake.write_text('#!/bin/sh\n[ "$1" = version ] && exit 0\nkill -9 $$\n')
     fake.chmod(0o755)
     cmd = [sys.executable, "-m", "FastOMA.infer_roothogs", "--proteomes", str(TESTDATA_DIR / "in_folder" / "proteome"),
-           "--denovo", "--out-rhog-folder", "omamer_rhogs"]
+           "--denovo", "--clusterer", clusterer, "--out-rhog-folder", "omamer_rhogs"]
     env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     res = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, env=env)
     assert res.returncode == 137, res.stderr[-2000:]

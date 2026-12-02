@@ -3,7 +3,7 @@ import sys
 
 from . import _utils_roothog, logger
 from .zoo.wrappers import WrapperError
-from .zoo.wrappers.clusterers import cluster_sequences, find_mmseqs
+from .zoo.wrappers.clusterers import CLUSTERERS, COV_MODES, DEFAULT_CLUSTERER, cluster_proteins, find_clusterer
 from . import _protein_trace
 from . import __version__ as fastoma_version
 from .logging_setup import setup_logging
@@ -17,6 +17,10 @@ fastoma-infer-roothogs --proteomes proteome --hogmap hogmap --out-rhog-folder om
 without OMAmer, e.g. for simulated proteomes, all proteins are clustered de novo with mmseqs:
 
 fastoma-infer-roothogs --proteomes proteome --denovo --out-rhog-folder omamer_rhogs -vv
+
+the same with diamond deepclust instead of mmseqs:
+
+fastoma-infer-roothogs --proteomes proteome --denovo --clusterer diamond-deepclust --out-rhog-folder omamer_rhogs -vv
 
 """
 
@@ -41,19 +45,33 @@ def fastoma_infer_roothogs():
     parser.add_argument("--big-fscore-thresh", required=False, type=int, default=95, help="For huge rootHOGs, we have different heuristics, like filtering low family score protiens") # big_fscore_thresh
 
     parser.add_argument("--denovo", action="store_true",
-                        help="infer the rootHOGs by de-novo clustering of all proteins with mmseqs instead of "
+                        help="infer the rootHOGs by de-novo clustering of all proteins (see --clusterer) instead of "
                              "OMAmer placements (e.g. for simulated data); --hogmap is ignored")
-    mmseqs = parser.add_argument_group(
-        "clustering", "the unmapped proteins and the singletons (with --denovo: all proteins) are clustered with "
-                      "mmseqs easy-cluster; options that are not given keep the mmseqs defaults")
-    mmseqs.add_argument("--mmseqs-threads", type=int, help="number of threads of mmseqs (default: all cores)")
-    mmseqs.add_argument("--mmseqs-coverage", type=float, help="minimum alignment coverage (mmseqs -c)")
-    mmseqs.add_argument("--mmseqs-cov-mode", type=int, help="how the coverage is defined (mmseqs --cov-mode)")
-    mmseqs.add_argument("--mmseqs-sensitivity", type=float, help="sensitivity (mmseqs -s)")
-    mmseqs.add_argument("--mmseqs-min-seq-id", type=float, help="minimum sequence identity (mmseqs --min-seq-id)")
-    mmseqs.add_argument("--mmseqs-split-memory-limit",
-                        help="maximum memory of the mmseqs prefilter, e.g. 6000M (mmseqs --split-memory-limit; "
-                             "default: mmseqs sizes it from the total RAM of the machine)")
+    parser.add_argument("--clusterer", choices=CLUSTERERS, default=DEFAULT_CLUSTERER,
+                        help="tool that clusters the unmapped proteins and the singletons (with --denovo: all "
+                             "proteins): mmseqs easy-cluster, diamond cluster or diamond deepclust "
+                             "(default: mmseqs)")
+    clust = parser.add_argument_group(
+        "clustering", "options of the clustering; options that are not given keep the defaults of the clusterer, "
+                      "which differ: mmseqs covers both sequences, diamond only the member, at least 0.8; "
+                      "diamond cluster requires an approximate identity of 0.5 (estimated from the bitscore), "
+                      "mmseqs and diamond deepclust none")
+    clust.add_argument("--cluster-threads", type=int, help="number of threads (default: all cores)")
+    clust.add_argument("--cluster-memory-limit",
+                       help="memory limit, e.g. 6000M (mmseqs --split-memory-limit, diamond -M; neither is a hard "
+                            "limit; default: sized from the total RAM of the machine)")
+    clust.add_argument("--cluster-coverage", type=float,
+                       help="minimum fraction (0-1) of the sequence(s) covered by the alignment "
+                            "(mmseqs -c, diamond --member-cover/--mutual-cover)")
+    clust.add_argument("--cluster-cov-mode", choices=COV_MODES,
+                       help="the coverage applies to both sequences (mmseqs --cov-mode 0, diamond --mutual-cover) "
+                            "or only the cluster member (mmseqs --cov-mode 1, diamond --member-cover)")
+    clust.add_argument("--cluster-min-seq-id", type=float,
+                       help="minimum sequence identity (0-1) of the alignment (mmseqs --min-seq-id, diamond --id, which "
+                            "replaces the approximate identity cutoff of diamond cluster; needs diamond >= 2.2.1)")
+    clust.add_argument("--mmseqs-sensitivity", type=float,
+                       help="sensitivity of mmseqs (mmseqs -s, default 4; up to 7.5 finds more distant homologs); "
+                            "ignored for diamond")
     parser.add_argument("--protein-trace", action="store_true",
                         help="write protein_events_*.events files, used by fastoma-protein-trace to trace every input protein")
 
@@ -71,12 +89,16 @@ def fastoma_infer_roothogs():
     logger.info("Processing protein records...")
     prot_recs_all = _utils_roothog.add_species_name_prot_id(prot_recs_lists)
 
-    linclust_available = find_mmseqs()
+    clusterer_path = find_clusterer(conf.clusterer)
+    # without the default mmseqs, clustering the unmapped proteins and singletons is skipped (see below);
+    # a clusterer chosen explicitly, or needed for --denovo, must exist
+    if not clusterer_path and (conf.denovo or conf.clusterer != DEFAULT_CLUSTERER):
+        logger.error("%s with --clusterer %s needs %s, which is not on the PATH.",
+                     "De-novo clustering (--denovo)" if conf.denovo else "Clustering the unmapped proteins",
+                     conf.clusterer, conf.clusterer.split("-")[0])
+        sys.exit(1)
     if conf.denovo:
-        if not linclust_available:
-            logger.error("De-novo clustering (--denovo) needs mmseqs, which is not on the PATH.")
-            sys.exit(1)
-        logger.info("De-novo clustering: all proteins are clustered with mmseqs, no OMAmer placements")
+        logger.info("De-novo clustering: all proteins are clustered with %s, no OMAmer placements", conf.clusterer)
         hogmaps, unmapped = _utils_roothog.denovo_unmapped(prot_recs_lists)
     else:
         logger.info("Parsing HOGMAP files...")
@@ -117,23 +139,24 @@ def fastoma_infer_roothogs():
     min_rhog_size = 2
     rhogid_written_list = _utils_roothog.write_rhog(rhogs_prots, prot_recs_all, conf.out_rhog_folder, min_rhog_size)
     cnt_unmapped_singleton = 0
-    if linclust_available:
+    if clusterer_path:
         to_cluster = _utils_roothog.collect_unmapped_singleton(rhogs_prots, unmapped, prot_recs_all,
                                                                unmapped_singleton_fasta="singleton_unmapped.fa")
         cnt_unmapped_singleton = len(to_cluster)
         try:
-            clusters = cluster_sequences(to_cluster, executable=linclust_available, threads=conf.mmseqs_threads,
-                                         coverage=conf.mmseqs_coverage, cov_mode=conf.mmseqs_cov_mode,
-                                         sensitivity=conf.mmseqs_sensitivity, min_seq_id=conf.mmseqs_min_seq_id,
-                                         split_memory_limit=conf.mmseqs_split_memory_limit)
+            clusters = cluster_proteins(to_cluster, conf.clusterer, executable=clusterer_path,
+                                        threads=conf.cluster_threads, memory_limit=conf.cluster_memory_limit,
+                                        coverage=conf.cluster_coverage, cov_mode=conf.cluster_cov_mode,
+                                        min_seq_id=conf.cluster_min_seq_id, sensitivity=conf.mmseqs_sensitivity)
         except WrapperError as e:
             # e.g. killed because it ran out of memory: pass the exit code on, so Nextflow can retry the task
             logger.error("%s", e)
             sys.exit(e.exit_code)
-        num_clusters = _utils_roothog.write_clusters(clusters, conf.out_rhog_folder, min_rhog_size)
-        logger.info("%d of %d mmseqs clusters written as rootHOGs", num_clusters, len(clusters))
+        num_clusters = _utils_roothog.write_clusters(clusters, conf.out_rhog_folder, min_rhog_size,
+                                                     source=conf.clusterer)
+        logger.info("%d of %d %s clusters written as rootHOGs", num_clusters, len(clusters), conf.clusterer)
     else:
-        logger.warning("mmseqs linclust / easy-cluster not available, skipping clustering of unmapped and singletons")
+        logger.warning("%s not available, skipping clustering of unmapped and singletons", conf.clusterer)
 
     # every protein is in exactly one of these (checked above), so the big-rootHOG filter is the rest
     n_input = sum(len(prots) for prots in prot_recs_all.values())
@@ -144,7 +167,7 @@ def fastoma_infer_roothogs():
     logger.info("%d proteins (after the length filter): %d in %d rootHOGs, %d unmapped or singletons %s, "
                 "%d isoforms not selected, %d removed from big rootHOGs", n_input, n_in_rhogs,
                 len(rhogid_written_list), n_singletons,
-                "sent to clustering" if linclust_available else "not clustered (no mmseqs)",
+                "sent to clustering" if clusterer_path else f"not clustered (no {conf.clusterer})",
                 n_isoforms, n_input - n_in_rhogs - n_singletons - n_isoforms)
 
 

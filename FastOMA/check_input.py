@@ -7,7 +7,7 @@ from ete3 import Tree
 from Bio.Data.IUPACData import extended_protein_letters, unambiguous_dna_letters, unambiguous_rna_letters
 
 from . import _utils_roothog, logger
-from .zoo.wrappers.clusterers import find_mmseqs
+from .zoo.wrappers.clusterers import CLUSTERERS, DEFAULT_CLUSTERER, find_clusterer
 from . import __version__ as fastoma_version
 from .logging_setup import setup_logging
 
@@ -266,8 +266,10 @@ def fastoma_check_input():
     parser.add_argument("--hogmap", help="Path to the folder containing the hogmap files")
     parser.add_argument("--omamer_db", help="Path to the omamer database")
     parser.add_argument("--denovo", action="store_true",
-                        help="the rootHOGs are inferred by de-novo clustering (mmseqs) instead of OMAmer, "
+                        help="the rootHOGs are inferred by de-novo clustering (see --clusterer) instead of OMAmer, "
                              "so neither an OMAmer db nor hogmaps are needed")
+    parser.add_argument("--clusterer", choices=CLUSTERERS, default=DEFAULT_CLUSTERER,
+                        help="tool used for the de-novo clustering (default: mmseqs)")
     parser.add_argument('-v', action="count", default=0, help="Increase verbosity to info/debug")
     conf = parser.parse_args()  # conf_check_input
 
@@ -301,12 +303,20 @@ def fastoma_check_input():
         sys.exit(1)
 
     if conf.denovo:
-        if find_mmseqs() is None:
-            logger.error("De-novo clustering (--denovo) needs mmseqs, which is not on the PATH.")
+        if find_clusterer(conf.clusterer) is None:
+            logger.error("De-novo clustering (--denovo) with --clusterer %s needs %s, which is not on the PATH.",
+                         conf.clusterer, conf.clusterer.split("-")[0])
             logger.error("Check input failed. FastOMA halted!")
             sys.exit(1)
-        logger.info("De-novo clustering with mmseqs, OMAmer db and hogmaps are not used.")
+        logger.info("De-novo clustering with %s, OMAmer db and hogmaps are not used.", conf.clusterer)
     else:
+        # the proteins without OMAmer placement and the singletons are clustered too. Without the default
+        # mmseqs this step is skipped with a warning (as before); a clusterer chosen explicitly must exist.
+        if conf.clusterer != DEFAULT_CLUSTERER and find_clusterer(conf.clusterer) is None:
+            logger.error("--clusterer %s needs %s, which is not on the PATH.",
+                         conf.clusterer, conf.clusterer.split("-")[0])
+            logger.error("Check input failed. FastOMA halted!")
+            sys.exit(1)
         hogmap_files = conf.hogmap is not None and os.path.exists(conf.hogmap)
         species_hogmaps = []
         if hogmap_files:

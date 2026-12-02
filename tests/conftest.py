@@ -1,7 +1,7 @@
 """Shared pytest fixtures for the FastOMA unit tests.
 
 Markers (registered in pyproject.toml):
-  tools -- needs external binaries (mafft, FastTree, mmseqs, omamer); skipped if missing
+  tools -- needs external binaries (mafft, FastTree, mmseqs, diamond, omamer); skipped if missing
   slow  -- takes more than a few seconds; deselect with ``-m "not slow"``
 """
 import os
@@ -23,7 +23,7 @@ sys.path.insert(0, str(TESTS_DIR))
 # see bugs the safety net would hide (inherited by the infer-subhogs subprocesses of the stage tests)
 os.environ.setdefault("FASTOMA_STRICT_INVARIANTS", "1")
 
-REQUIRED_TOOLS = {"mafft": "mafft", "FastTree": "FastTree", "mmseqs": "mmseqs", "omamer": "omamer"}
+REQUIRED_TOOLS = {"mafft": "mafft", "FastTree": "FastTree", "mmseqs": "mmseqs", "diamond": "diamond", "omamer": "omamer"}
 
 
 def pytest_collection_modifyitems(config, items):

@@ -13,11 +13,17 @@ All notable changes to FastOMA. Changes that alter the inferred orthology are li
 ### Added
 - `--denovo`: infers the rootHOGs by clustering all proteins with mmseqs instead of placing them
   with OMAmer, e.g. for simulated proteomes. OMAmer is not run, and its database is not needed.
-- `--mmseqs_coverage`, `--mmseqs_cov_mode`, `--mmseqs_sensitivity` and `--mmseqs_min_seq_id` set
-  the mmseqs clustering of the proteins without OMAmer placement (with `--denovo`: of all
-  proteins). Unset, the mmseqs defaults are used as before. The memory of the mmseqs clustering
-  is capped at 60% of the memory of the infer_roothogs task, but at least 2 GB (mmseqs
-  `--split-memory-limit`); with `--denovo`, the task memory grows with the size of the proteomes.
+- `--clusterer`: the proteins without OMAmer placement and the singletons (with `--denovo`: all
+  proteins) can be clustered with diamond (`diamond-cluster` or `diamond-deepclust`) instead of
+  mmseqs (`mmseqs`, the default). If diamond is chosen but not installed, the input check stops the
+  run; a missing mmseqs still only skips this clustering, with a warning.
+- `--cluster_coverage`, `--cluster_cov_mode` (`bidirectional` or `member`), `--cluster_min_seq_id`
+  and `--mmseqs_sensitivity` set the clustering, translated to the options of mmseqs or diamond
+  (the identity of the alignment in both: mmseqs `--min-seq-id`, diamond `--id`, >= 2.2.1).
+  Unset, the defaults of the tool are used, as before for mmseqs. The clustering is limited to the
+  CPUs of the infer_roothogs task and to 60% of its memory, but at least 2 GB (mmseqs
+  `--split-memory-limit`, diamond `-M`); with `--denovo`, the task memory grows with the size of
+  the proteomes.
 - `--protein_trace`: records what happens to every input protein and writes `protein_fates.tsv`,
   `protein_events.tsv.gz` and `protein_trace_summary.txt` (#106).
 - `TCSScore` and `ImpliedLosses` scores for every (sub)HOG in `FastOMA_HOGs.orthoxml`, next to
@@ -30,6 +36,9 @@ All notable changes to FastOMA. Changes that alter the inferred orthology are li
   `taskset`) and cgroup cpu quotas (e.g. `docker --cpus`, Kubernetes limits).
 
 ### Changed output
+- The docker/singularity image installs mmseqs 20 (was 15, from Debian) and diamond 2.2.9 from
+  bioconda; the conda environment pins the same versions. The clustering of the proteins without
+  OMAmer placement can therefore differ from earlier images (the test data gives the same result).
 - **Splice genes without any OMAmer hit keep their longest isoform**, no longer the first one listed
   in the splice file; a fragment listed first did not cluster with its orthologs. With `--denovo`
   this applies to every splice gene.

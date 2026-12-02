@@ -215,9 +215,36 @@ class TestDenovo:
         res = self.run(tmp_path, "--denovo")
         assert res.returncode == 0, res.stderr
 
+    @staticmethod
+    def no_tools_path(tmp_path):
+        """a PATH without any clusterer. The subprocess is started with the absolute path of the python
+        interpreter, so it needs nothing on the PATH; the interpreter's own folder can't be used, as
+        mmseqs and diamond are installed next to it in a conda env."""
+        empty = tmp_path / "empty_bin"
+        empty.mkdir()
+        return str(empty)
+
     def test_denovo_needs_mmseqs(self, tmp_path):
-        import os
-        import sys
-        # keep the python interpreter's folder (for the subprocess) but nothing that provides mmseqs
-        res = self.run(tmp_path, "--denovo", path=os.path.dirname(sys.executable))
+        res = self.run(tmp_path, "--denovo", path=self.no_tools_path(tmp_path))
         assert res.returncode == 1 and "needs mmseqs" in res.stderr + res.stdout
+
+    @pytest.mark.tools("diamond")
+    def test_denovo_with_diamond(self, tmp_path):
+        res = self.run(tmp_path, "--denovo", "--clusterer", "diamond-deepclust")
+        assert res.returncode == 0, res.stderr
+
+    def test_denovo_with_diamond_needs_diamond(self, tmp_path):
+        res = self.run(tmp_path, "--denovo", "--clusterer", "diamond-cluster", path=self.no_tools_path(tmp_path))
+        assert res.returncode == 1 and "needs diamond" in res.stderr + res.stdout
+
+    def test_explicit_clusterer_needed_without_denovo(self, tmp_path):
+        # the unmapped proteins and singletons would silently stay unclustered
+        res = self.run(tmp_path, "--clusterer", "diamond-deepclust", path=self.no_tools_path(tmp_path))
+        assert res.returncode == 1 and "needs diamond" in res.stderr + res.stdout
+
+    def test_default_clusterer_optional_without_denovo(self, tmp_path):
+        # without mmseqs the clustering of the unmapped proteins is skipped with a warning, as before;
+        # the run fails here only because there is no OMAmer db
+        res = self.run(tmp_path, path=self.no_tools_path(tmp_path))
+        out = res.stderr + res.stdout
+        assert "needs mmseqs" not in out and "OMAmer db does not exist" in out

@@ -40,10 +40,23 @@ def test_no_records_does_not_run_mmseqs(tmp_path):
 def test_options_are_passed_only_when_set(tmp_path):
     exe = fake_mmseqs(tmp_path, 'printf "0\\t0\\n0\\t1\\n" > "$3_cluster.tsv"')
     clusters = cluster_sequences([rec("a", SEQ_A), rec("b", SEQ_A)], executable=exe, threads=3, coverage=0.5,
-                                 split_memory_limit="1200M", tmp_dir=str(tmp_path))
+                                 memory_limit="1200M", tmp_dir=str(tmp_path))
     assert [[r.id for r in c] for c in clusters] == [["a", "b"]]
     args = (tmp_path / "args.txt").read_text().split()
     assert args[0] == "easy-cluster" and args[4:] == ["--threads", "3", "-c", "0.5", "--split-memory-limit", "1200M"]
+
+
+@pytest.mark.parametrize("cov_mode, expected", [("bidirectional", "0"), ("member", "1")])
+def test_cov_mode_is_translated(tmp_path, cov_mode, expected):
+    exe = fake_mmseqs(tmp_path, 'printf "0\t0\n" > "$3_cluster.tsv"')
+    cluster_sequences([rec("a", SEQ_A)], executable=exe, cov_mode=cov_mode, min_seq_id=0.3, tmp_dir=str(tmp_path))
+    args = (tmp_path / "args.txt").read_text().split()
+    assert args[4:] == ["--min-seq-id", "0.3", "--cov-mode", expected]
+
+
+def test_unknown_cov_mode():
+    with pytest.raises(ValueError):
+        cluster_sequences([rec("a", SEQ_A)], cov_mode=1)
 
 
 @pytest.mark.parametrize("script, exit_code, message", [
