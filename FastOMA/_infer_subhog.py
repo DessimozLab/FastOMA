@@ -38,7 +38,6 @@ low_so_detection = True # detection of proteins with low species overlap score i
 fragment_detection = True  # this also need to be consistent in _hog_class.py
 keep_subhog_each_pickle = False
 inferhog_resume_subhog = True
-inferhog_max_workers_num = 6 # how parallel to work in a species tree, (won't help near the root)
 inferhog_min_hog_size_xml = 2     # by setting this as 1, pyham won't work on xml output.
 
 
@@ -186,18 +185,28 @@ def build_xml_from_rhog(rhogid:str, seqs:List[SeqRecord], hogs:List[ET.Element])
     return ET.ElementTree(root)
 
 
+def _as_budget_worker(func, *args):
+    with _wrappers.thread_budget.worker():
+        return func(*args)
+
+
 def infer_hogs_concurrent(species_tree, rhogid, pickles_subhog_folder_all, rhogs_fa_folder, conf_infer_subhhogs):
     """
     infer subHOGs for a rootHOG using multi-threading (in parallel) on different taxanomic levels of species tree
     """
 
     pending_futures = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers= inferhog_max_workers_num) as executor:
+    # one worker per thread of the budget; the external tools started by the workers share the same budget.
+    # A level is only submitted once all its children are done (their results are pickled to disk), so the
+    # levels running at the same time hold disjoint sets of genes: their MSAs and gene trees together are
+    # bounded by the size of the rootHOG, not by the number of workers.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=_wrappers.thread_budget.total) as executor:
         for node in species_tree.traverse(strategy="preorder"):
             node.dependencies_fulfilled = set()  # a set
             # node.infer_submitted = False
             if node.is_leaf():
-                # submit the leaf node (extant species) to build HOGs to threadpool
+                # submit the leaf node (extant species) to build HOGs to threadpool. Leaves run no external
+                # tool, so they do not count as budget workers and do not shrink the share of the other levels
                 future_id = executor.submit(singletone_hog_, node, rhogid, pickles_subhog_folder_all, rhogs_fa_folder)
                 pending_futures[future_id] = node.name
 
@@ -213,9 +222,12 @@ def infer_hogs_concurrent(species_tree, rhogid, pickles_subhog_folder_all, rhogs
                         future_id.result()
                     except (concurrent.futures.CancelledError, concurrent.futures.TimeoutError) as e:
                         logger.error("subhog inference for node %s is terminated (%s)", species_node_name, str(e))
+                        # don't let the queued levels run before the error propagates
+                        executor.shutdown(wait=False, cancel_futures=True)
                         raise
                     except Exception as e:
                         logger.exception("subhog inference for node %s failed with %s", species_node_name, str(e))
+                        executor.shutdown(wait=False, cancel_futures=True)
                         raise
 
                     # store future_id for later removal (thread-safe) from pending_futures
@@ -229,7 +241,7 @@ def infer_hogs_concurrent(species_tree, rhogid, pickles_subhog_folder_all, rhogs
                     parent_node.dependencies_fulfilled.add(species_node_name)  # a set
                     childrend_parent_nodes = set(node.name for node in parent_node.get_children())
                     if parent_node.dependencies_fulfilled == childrend_parent_nodes:
-                        future_id_parent = executor.submit(infer_hogs_this_level, parent_node, rhogid, pickles_subhog_folder_all, conf_infer_subhhogs)
+                        future_id_parent = executor.submit(_as_budget_worker, infer_hogs_this_level, parent_node, rhogid, pickles_subhog_folder_all, conf_infer_subhhogs)
                         pending_futures[future_id_parent] = parent_node.name
 
             # Safely delete futures after iteration

@@ -200,11 +200,13 @@ process batch_roothogs{
 
 
 process hog_big{
-  cpus { 4 }
   memory { 
     def max_filesize = Utils.getMaxFileSize(rhogsbig)
     def mem_base = Utils.mem_cat( max_filesize, nr_species as int )
-    return [6.GB, mem_base].max() * (params.memory_multiplier.toString() as BigDecimal) * task.attempt
+    // the levels inferred in parallel hold disjoint genes, so the data scales with the rootHOG only;
+    // each cpu may run its own mafft/FastTree process, which adds a fixed overhead
+    def mem_per_cpu = 512.MB * task.cpus
+    return ([6.GB, mem_base].max() + mem_per_cpu) * (params.memory_multiplier.toString() as BigDecimal) * task.attempt
   }
   time {
     def max_filesize = Utils.getMaxFileSize(rhogsbig)
@@ -237,6 +239,7 @@ process hog_big{
                                --species-tree ${species_tree} \
                                --output-pickles pickle_hogs \
                                --parallel  \
+                               --threads ${task.cpus} \
                                -vv \
                                --msa-filter-method ${params.filter_method} \
                                --gap-ratio-row ${params.filter_gap_ratio_row} \
@@ -275,6 +278,7 @@ process hog_rest{
         fastoma-infer-subhogs --input-rhog-folder ${rhogsrest}  \
                               --species-tree ${species_tree} \
                               --output-pickles pickle_hogs \
+                              --threads ${task.cpus} \
                               -vv \
                               --msa-filter-method ${params.filter_method} \
                               --gap-ratio-row ${params.filter_gap_ratio_row} \

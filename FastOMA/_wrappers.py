@@ -1,5 +1,10 @@
+import contextlib
+import functools
+import math
+import os
 import subprocess
 import logging
+import threading
 
 from ete3 import Tree
 
@@ -12,6 +17,114 @@ logger = logging.getLogger(__name__)
 seed_random = 1234  # Also in _hog_class.py
 tree_tool = "fasttree"   #  "fasttree"  "iqtree"   # todo iqtree is very slow and not tested properly
 rooting_mad_executable_path = "mad"  # it could be also a full address ends with mad like  /user/myfolder/mad
+
+# upper bound of threads a single external tool call may use; both scale poorly beyond that
+mafft_max_threads = 8
+fasttree_max_threads = 4
+
+
+def _cgroup_cpu_quota():
+    """cpu limit of the cgroup this process runs in (docker --cpus, kubernetes limits), or None.
+    Supports cgroup v2 (cpu.max) and v1 (cpu.cfs_quota_us / cpu.cfs_period_us)."""
+    try:
+        with open("/sys/fs/cgroup/cpu.max") as fh:
+            quota, period = fh.read().split()[:2]
+        if quota != "max":
+            return max(1, math.ceil(int(quota) / int(period)))
+        return None
+    except (OSError, ValueError):
+        pass
+    try:
+        with open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us") as fh:
+            quota = int(fh.read())
+        with open("/sys/fs/cgroup/cpu/cpu.cfs_period_us") as fh:
+            period = int(fh.read())
+        if quota > 0 and period > 0:
+            return max(1, math.ceil(quota / period))
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def available_cpus():
+    """number of cpus this process may run on. Unlike os.cpu_count(), this respects
+    the cpu affinity mask set by e.g. slurm or taskset (where the platform supports it)
+    and the cpu quota of the cgroup (e.g. docker --cpus or kubernetes cpu limits)."""
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except AttributeError:
+        cpus = os.cpu_count() or 1
+    quota = _cgroup_cpu_quota()
+    if quota is not None:
+        cpus = min(cpus, quota)
+    return max(1, cpus)
+
+
+class ThreadBudget:
+    """
+    Shares a fixed number of cpu threads between the concurrently inferred taxonomic levels
+    and the external tools (mafft, FastTree) they run.
+
+    A tool call blocks until at least one thread is free, then takes up to a fair share of
+    the free threads: total divided by the number of levels currently being inferred, capped
+    at max_threads. Near the leaves many levels run concurrently and each tool call gets a
+    single thread; near the root few levels remain and their large alignments / trees get
+    the threads that are left. Threads are given back as soon as the tool call returns.
+    """
+    def __init__(self, total=1):
+        self._cond = threading.Condition()
+        self._total = 1
+        self._free = 1
+        self._active_workers = 0
+        self.set_total(total)
+
+    @property
+    def total(self):
+        return self._total
+
+    def set_total(self, total):
+        total = int(total)
+        if total < 1:
+            raise ValueError(f"thread budget must be at least 1, got {total}")
+        with self._cond:
+            if self._free != self._total:
+                raise RuntimeError("cannot change the thread budget while threads are in use")
+            self._total = self._free = total
+            self._cond.notify_all()
+
+    @contextlib.contextmanager
+    def worker(self):
+        """marks the enclosed code as one concurrently running level inference."""
+        with self._cond:
+            self._active_workers += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._active_workers -= 1
+
+    @contextlib.contextmanager
+    def threads(self, max_threads=None):
+        """reserves between 1 and max_threads threads, yields the number reserved."""
+        with self._cond:
+            self._cond.wait_for(lambda: self._free > 0)
+            share = max(1, self._total // max(1, self._active_workers))
+            cap = self._total if max_threads is None else max(1, max_threads)
+            n = min(self._free, share, cap)
+            self._free -= n
+        try:
+            yield n
+        finally:
+            with self._cond:
+                self._free += n
+                self._cond.notify_all()
+
+
+thread_budget = ThreadBudget(1)
+
+
+def set_thread_budget(nr_threads):
+    thread_budget.set_total(nr_threads)
 
 
 def merge_msa(list_msas):
@@ -43,12 +156,29 @@ def merge_msa(list_msas):
     wrapper_mafft_merge.options['--auto'].set_value(False) # todo we can make it as an argument in fastoma-infer-subhogs. 
     # wrapper_mafft_merge.options['--anysymbol'].active = True
     wrapper_mafft_merge.options['--anysymbol'].set_value(True)
-    wrapper_mafft_merge.options['--thread'].set_value(-1) # -1 uses a largely appropriate number of threads in each step, after automatically counting the number of physical cores the computer has.
     # --randomseed
     wrapper_mafft_merge.options['--randomseed'].set_value(seed_random)
-    merged = wrapper_mafft_merge()
-    logger.debug("running mafft took " + str(wrapper_mafft_merge.elapsed_time))
+    # never --thread -1: mafft would then count the physical cores of the machine and ignore
+    # the cpus actually allocated to this job (e.g. by slurm)
+    with thread_budget.threads(mafft_max_threads) as nr_threads:
+        wrapper_mafft_merge.options['--thread'].set_value(nr_threads)
+        merged = wrapper_mafft_merge()
+    logger.debug("running mafft with %d threads took %s", nr_threads, wrapper_mafft_merge.elapsed_time)
     return merged
+
+
+@functools.lru_cache(maxsize=None)
+def _fasttree_uses_openmp(executable):
+    """whether this FastTree binary is an OpenMP build. Only those use more than one thread
+    (the OpenMP build is often installed as FastTreeMP; plain FastTree is usually single-threaded).
+    Its usage header then reads e.g. 'FastTree 2.1.11 Double precision (No SSE3), OpenMP (4 threads)'."""
+    try:
+        res = subprocess.run([executable, "-expert"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             env=dict(os.environ, OMP_NUM_THREADS="1"), timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    header = res.stdout.decode(errors="replace").splitlines()[:3]
+    return any("OpenMP" in line for line in header)
 
 
 def infer_gene_tree(msa):
@@ -78,7 +208,12 @@ def infer_gene_tree(msa):
         #     wrapper_tree.options.options['-m'].set_value("LG+I+G")
         #     wrapper_tree.options.options['-nt'].set_value(1)
 
-    result_tree1 = wrapper_tree()
+    # FastTree builds with OpenMP use all cores of the machine unless OMP_NUM_THREADS is set
+    # threads are only worth reserving if the binary can use them
+    max_threads = fasttree_max_threads if _fasttree_uses_openmp(wrapper_tree.cli.exe) else 1
+    with thread_budget.threads(max_threads) as nr_threads:
+        wrapper_tree.cli.env = dict(os.environ, OMP_NUM_THREADS=str(nr_threads))
+        result_tree1 = wrapper_tree()
     if wrapper_tree.stderr:
         logger.debug("tree inference stderr " + str(wrapper_tree.stderr))
     time_taken_tree = wrapper_tree.elapsed_time
