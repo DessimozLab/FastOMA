@@ -17,7 +17,7 @@ dependencies = [
     "biopython ~=1.81",
     "DendroPy >=4.5,<=4.6.1",
     "ete3 ~=3.1",
-    "lxml >=4.6,<6",
+    "lxml>=4.6,<7",
     "omamer >=2.1,<3,!=2.1.1",
     "pyham ~=1.1",
     "numpy",
