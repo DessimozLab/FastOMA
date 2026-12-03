@@ -3,6 +3,8 @@
 All notable changes to FastOMA. Changes that alter the inferred orthology are listed under
 "Changed output", so results of different versions can be compared knowingly.
 
+## [Unreleased]
+
 ## [0.6.0] - 2026-12-03
 
 ### Requirements
