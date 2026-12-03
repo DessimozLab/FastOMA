@@ -14,137 +14,34 @@ import sys
 
 from .zoo.unionfind import UnionFind
 from . import logger
+from . import _protein_trace as ptrace
+from ._invariants import invariant_violated
 import collections
 
 filter_nonchild_rootHOG= False
-mmseqs_executable_path ="mmseqs"
 
 HOGMapData = collections.namedtuple("HOGMapData", ("hogid", "score", "seqlen", "subfamily_medianseqlen"))
 Gene = collections.namedtuple("Gene", ("numeric_id", "prot_id", "main_isoform"), defaults=(None,) )
     
 
-"""UnionFind.py
-
-Union-find data structure. Based on Josiah Carlson's code,
-http://aspn.activestate.com/ASPN/Cookbook/Python/Recipe/215912
-with significant additional changes by D. Eppstein and
-Adrian Altenhoff.
-"""
+FASTA_EXTENSIONS = ("fa", "fasta")
 
 
-class UnionFind(object):
-    """Union-find data structure.
+def is_hidden_file(name):
+    """hidden files, e.g. the ._<name> AppleDouble files that macOS tar/zip add to archives, or .DS_Store"""
+    return name.startswith(".")
 
-    Each unionFind instance X maintains a family of disjoint sets of
-    hashable objects, supporting the following two methods:
 
-    - X[item] returns a name for the set containing the given item.
-      Each set is named by an arbitrarily-chosen one of its members; as
-      long as the set remains unchanged it will keep the same name. If
-      the item is not yet part of a set in X, a new singleton set is
-      created for it.
+def list_proteome_files(folder):
+    """(species name, extension) of the proteome FASTA files in folder.
 
-    - X.union(item1, item2, ...) merges the sets containing each item
-      into a single larger set.  If any item is not yet part of a set
-      in X, it is added to X as one of the members of the merged set.
-    """
-
-    def __init__(self, elements=None):
-        """Create a new union-find structure.
-
-        If elements is not None, the structure gets initialized
-        with each element as a singleton component.
-
-        :param elements: an iterable to initialize the structure.
-        """
-
-        self.weights = {}
-        self.parents = {}
-        if elements is not None:
-            for elem in iter(elements):
-                self.parents[elem] = elem
-                self.weights[elem] = 1
-
-    def __getitem__(self, obj):
-        """return the name of set which contains obj.
-
-        :param obj: the query object
-
-        :SeeAlso: :meth:`find`"""
-        return self.find(obj)
-
-    def find(self, obj):
-        """Find and return the name of the set containing the obj.
-
-        If the object is not found in any set, a new singleton set
-        is created that holds only this object until it is further merged."""
-
-        # check for previously unknown obj. If unknown, add it
-        # as a new cluster
-        if obj not in self.parents:
-            self.parents[obj] = obj
-            self.weights[obj] = 1
-            return obj
-
-        # find path of objects leading to the root
-        path = [obj]
-        root = self.parents[obj]
-        while root != path[-1]:
-            path.append(root)
-            root = self.parents[root]
-
-        # compress the path and return
-        for ancestor in path:
-            self.parents[ancestor] = root
-        return root
-
-    def remove(self, obj):
-        """Remove an object from the sets.
-
-        Removes an object entirly from the datastructure. The
-        containing set will shrink by this one element.
-
-        :Note: If one tries to accessed it afterwards using
-            :meth:`find`, it will be created newly and put as a
-            singleton.
-        """
-        if obj not in self.parents:
-            return
-        comp = self.find(obj)
-        self.weights[comp] -= 1
-        self.parents.pop(obj)
-
-    def __iter__(self):
-        """Iterate through all items ever found or unioned by this structure."""
-        return iter(self.parents)
-
-    def union(self, *objects):
-        """Find the sets containing the objects and merge them.
-
-        any number of objects can be passed to this method and
-        all of them will be merged into one set containing at
-        least these objects.
-
-        :param objects: the objects to be merged. they have to be all
-            hashable. If they haven't been initialy added to the UnionFind
-            datastructre at instantiation time, they are added at this point
-            in time.
-        """
-        roots = [self[x] for x in objects]
-        heaviest = max([(self.weights[r], r) for r in roots], key=lambda x: x[0])[1]
-        for r in roots:
-            if r != heaviest:
-                self.weights[heaviest] += self.weights[r]
-                self.parents[r] = heaviest
-
-    def get_components(self):
-        """return a list of sets corresponding to the connected
-        components of the structure."""
-        comp_dict = collections.defaultdict(set)
-        for elem in iter(self):
-            comp_dict[self[elem]].add(elem)
-        comp = list(comp_dict.values())
-        return comp
+    Hidden files and files with other (or without) extensions are ignored."""
+    proteomes = []
+    for name in sorted(listdir(folder)):
+        species_name, dot, ext = name.rpartition(".")
+        if not is_hidden_file(name) and dot and species_name and ext in FASTA_EXTENSIONS:
+            proteomes.append((species_name, ext))
+    return proteomes
 
 
 def parse_proteomes(folder=None, min_sequence_length=0):  # list_oma_species
@@ -159,15 +56,12 @@ def parse_proteomes(folder=None, min_sequence_length=0):  # list_oma_species
         folder = "./proteome"
 
     fasta_format_keep = ""
-    project_files = listdir(folder)
-    logger.debug("using '%s' as proteome folder, found %d files", folder, len(project_files))
+    proteome_files = list_proteome_files(folder)
+    logger.debug("using '%s' as proteome folder, found %d proteomes", folder, len(proteome_files))
     species_names = []  # query/input species name based on the file name
-    for file in project_files:
-        species_name, ext = file.rsplit('.', 1)
-        logger.debug("%s: %s | %s", file, species_name, ext)
-        if ext in ("fa", "fasta"):
-            species_names.append(species_name)
-            fasta_format_keep = ext  # last one is stored either fa or fasta
+    for species_name, ext in proteome_files:
+        species_names.append(species_name)
+        fasta_format_keep = ext  # last one is stored either fa or fasta (check_input rejects mixed extensions)
 
     species_names.sort()   # sort the species names alphabetically -> reproducible results
     # todo accept all fasta formats in the input prtoeome folder, fasta, fa, fna, ..
@@ -175,7 +69,12 @@ def parse_proteomes(folder=None, min_sequence_length=0):  # list_oma_species
     #smallprot_recs_lists ={}
     for species_name in species_names:
         prot_address = os.path.join(folder, species_name + "." + fasta_format_keep)
-        prots_record = list(rec for rec in SeqIO.parse(prot_address, "fasta") if len(rec) >= min_sequence_length)
+        prots_record = []
+        for rec in SeqIO.parse(prot_address, "fasta"):
+            if len(rec) >= min_sequence_length:
+                prots_record.append(rec)
+            else:
+                ptrace.event(species_name, rec.id, "infer_roothogs", "too_short", "", f"length={len(rec)} min={min_sequence_length}")
         #prots_record_small = list(rec for rec in SeqIO.parse(prot_address, "fasta") if len(rec) < min_sequence_length)
         # logger.debug(prots_record)
         logger.info(f"{species_name} contains {len(prots_record)} that are at least {min_sequence_length} long.")
@@ -193,12 +92,27 @@ def create_root_hogs(hogmaps, conf):
     # Initial grouping
     rhogs_prots = group_prots_by_roothogs(hogmaps)
     logger.info(f"Initial grouping: {len(rhogs_prots)} root HOGs")
+    members = _rhog_members(rhogs_prots)
+    assignment = ptrace.rhog_assignment(rhogs_prots)
+    for (species_name, prot_id), rhogid in assignment.items():
+        n_hits = len(hogmaps[species_name][prot_id])
+        ptrace.event(species_name, prot_id, "infer_roothogs", "omamer_best_hit", rhogid, f"n_hits={n_hits}")
     
     # Handle singletons
     rhogs_prots = resolve_singletons(rhogs_prots, hogmaps, conf)
+    members = _check_rhog_step(members, rhogs_prots, "resolve_singletons")
+    new_assignment = ptrace.rhog_assignment(rhogs_prots)
+    ptrace.record_rhog_changes(assignment, new_assignment, "infer_roothogs", "resolve_singletons")
+    assignment = new_assignment
 
     rhogs_prots = merge_rhogs2(hogmaps, rhogs_prots, conf)
+    members = _check_rhog_step(members, rhogs_prots, "merge_rhogs")
+    new_assignment = ptrace.rhog_assignment(rhogs_prots)
+    ptrace.record_rhog_changes(assignment, new_assignment, "infer_roothogs", "merge_rhogs")
+    assignment = new_assignment
     rhogs_prots = filter_big_roothogs(hogmaps, rhogs_prots, conf)
+    _check_rhog_step(members, rhogs_prots, "filter_big_roothogs", may_remove=True)
+    ptrace.record_rhog_changes(assignment, ptrace.rhog_assignment(rhogs_prots), "infer_roothogs", "filter_big_roothogs")
     
     # # Merge similar HOGs
     # if conf.enable_merging:
@@ -210,15 +124,46 @@ def create_root_hogs(hogmaps, conf):
     return rhogs_prots
 
 
-def handle_splice_variants(species_names, hogmaps, splice_folder):
-    """Handle splice variants and return filtered data"""
+def _rhog_members(rhogs_prots):
+    """(species, protein) -> number of rootHOGs it is in."""
+    return collections.Counter(sp_prot for sp_prots in rhogs_prots.values() for sp_prot in sp_prots)
+
+
+def _check_rhog_step(members_before, rhogs_prots, step, may_remove=False):
+    """check that a grouping step put every protein in exactly one rootHOG (issue #114).
+
+    Only filter_big_roothogs may remove proteins (may_remove). A protein that another step lost is kept
+    as a singleton rootHOG, so it still reaches the clustering of singletons. Returns the members after
+    the step."""
+    members = _rhog_members(rhogs_prots)
+    duplicated = sorted(sp_prot for sp_prot, n in members.items() if n > 1)
+    if duplicated:
+        invariant_violated(logger.error, f"{step}: {len(duplicated)} proteins are in several rootHOGs, "
+                                         f"e.g. {duplicated[:5]}")
+    if not may_remove:
+        lost = sorted(sp_prot for sp_prot in members_before if sp_prot not in members)
+        if lost:
+            invariant_violated(logger.warning, f"{step}: {len(lost)} proteins would have been lost, kept as "
+                                               f"singleton rootHOGs: {lost[:5]}")
+            for i, sp_prot in enumerate(lost):
+                rhogs_prots[f"{step}_kept{i}"] = [sp_prot]
+                members[sp_prot] = 1
+                ptrace.event(*sp_prot, "infer_roothogs", "kept_as_singleton_roothog", "", f"step={step}")
+    return members
+
+
+def handle_splice_variants(species_names, hogmaps, splice_folder, proteome_ids=None):
+    """Handle splice variants and return filtered data
+
+    proteome_ids: species -> the proteins that passed the length filter, as a set of ids or a dict
+    id -> sequence length (see select_best_isoforms)"""
     
     # Parse isoform files
     isoform_by_gene = parse_isoform_files(species_names, splice_folder)
     
     # Select best isoforms
     selected_isoforms, non_selected = select_best_isoforms(
-        species_names, isoform_by_gene, hogmaps
+        species_names, isoform_by_gene, hogmaps, proteome_ids
     )
     
     # Filter hogmaps to keep only selected isoforms
@@ -249,12 +194,9 @@ def add_species_name_prot_id(prot_recs_lists):
         prot_recs_all[species_name]={}
         for prot_rec in prot_recs_list:
             prot_idx+=1
-            prot_name= prot_rec.id
-
-            if len(prot_name) > 230:
-                logger.info("We are truncating the prot name as it may be problematic for mafft, " + str(prot_name))
-                prot_name = prot_name[:230]
-
+            # ids are not truncated here: a truncated id no longer matches the hogmap and splice files
+            # (issue #114). fastoma-check-input rejects ids that are too long for FastTree.
+            prot_name = prot_rec.id
             prot_name_new = prot_name+ "||"+species_name+"||"+str(prot_idx) # orthoxml file needs an integer as
             prot_rec.id = prot_name_new
             prot_recs_all[species_name][prot_name] = prot_rec
@@ -284,13 +226,33 @@ def parse_hogmap_omamer(proteomes, fasta_format_keep, folder=None):
             reader = csv.DictReader((line for line in hogmap_file if not line.startswith('!')),
                                     dialect="excel-tab")
             for row in reader:
-                if row['hogid'] == "N/A":
-                    unmapped[species_name].append(row['qseqid'])
-                elif row['qseqid'] not in proteome:
+                if row['qseqid'] not in proteome:
+                    # e.g. proteins shorter than --min-sequence-length
                     logger.debug(f"Ignoring {row} [{species_name}] from hogmap as not in proteome")
+                elif row['hogid'] == "N/A":
+                    unmapped[species_name].append(row['qseqid'])
+                    ptrace.event(species_name, row['qseqid'], "infer_roothogs", "no_omamer_hit")
                 else:
                     cur_species_hogmap[row['qseqid']].append(
                         HOGMapData(row['hogid'], row['family_p'], row['qseqlen'], row['subfamily_medianseqlen']))
+        # a protein with N/A rows next to hits (e.g. concatenated hogmaps) is mapped, and a repeated N/A
+        # row must not send the protein to the clustering twice (issue #114)
+        n_na_rows = len(unmapped[species_name])
+        unmapped[species_name] = [prot_id for prot_id in dict.fromkeys(unmapped[species_name])
+                                  if prot_id not in cur_species_hogmap]
+        if len(unmapped[species_name]) < n_na_rows:
+            logger.warning("hogmap %s: %d N/A rows are repeated or belong to proteins that have hits, ignored",
+                           species_name, n_na_rows - len(unmapped[species_name]))
+        # proteins without any row (e.g. a hogmap computed for an older version of the proteome) are
+        # treated as unmapped, so they still reach the clustering of unmapped proteins (issue #114)
+        in_hogmap = set(cur_species_hogmap).union(unmapped[species_name])
+        missing = [prot_id for prot_id in (rec.id.split('||', 1)[0] for rec in prot_reqs) if prot_id not in in_hogmap]
+        if missing:
+            logger.warning("hogmap %s: %d proteins of the proteome are missing from the hogmap, e.g. %s; "
+                           "they are treated as unmapped", species_name, len(missing), missing[:3])
+            unmapped[species_name].extend(missing)
+            for prot_id in missing:
+                ptrace.event(species_name, prot_id, "infer_roothogs", "no_omamer_hit", "", "missing from hogmap")
         hogmaps[species_name] = cur_species_hogmap
         logger.info("hogmap %s: %d proteins mapped to %d hogs, %d not mapped",
                         species_name, len(cur_species_hogmap), sum(len(x) for x in cur_species_hogmap.values()),
@@ -298,6 +260,18 @@ def parse_hogmap_omamer(proteomes, fasta_format_keep, folder=None):
 
     logger.info("There are %d species in the hogmap folder.", len(hogmaps))
     return hogmaps, unmapped
+
+def denovo_unmapped(proteomes):
+    """hogmaps and unmapped as parse_hogmap_omamer returns them, for de-novo clustering: no protein
+    has OMAmer hits, all are unmapped (and so go to the mmseqs clustering)."""
+    hogmaps = {species_name: {} for species_name in proteomes}
+    unmapped = collections.defaultdict(list)
+    for species_name, prot_recs in proteomes.items():
+        unmapped[species_name] = [rec.id.split('||', 1)[0] for rec in prot_recs]
+        for prot_id in unmapped[species_name]:
+            ptrace.event(species_name, prot_id, "infer_roothogs", "no_omamer_hit", "", "denovo")
+    return hogmaps, unmapped
+
 
 def group_prots_by_roothogs(hogmaps):
     """Group proteins by their root HOG assignments"""
@@ -511,8 +485,12 @@ def write_rhog(rhogs_prot_records, prot_recs_all, address_rhogs_folder, min_rhog
             # todo add the release id   to file names  rhogids_list[:2] > ['HOG:C0884658', 'HOG:C0709155']
             SeqIO.write(rhog_recs, address_rhogs_folder + "/HOG_" + rhogid + ".fa", "fasta")
             rhogid_written_list.append(rhogid)
+            for rec in rhog_recs:
+                ptrace.member_event(rec.id, "infer_roothogs", "roothog_written", rhogid, f"size={len(rhog_recs)}")
         else:
             logger.debug("The roothog " +str(rhogid)+" was too small with size of "+str(len(rhog_recs))+" which is smaller than threshold "+str(min_rhog_size))
+            for rec in rhog_recs:
+                ptrace.member_event(rec.id, "infer_roothogs", "roothog_too_small", rhogid, f"size={len(rhog_recs)} min={min_rhog_size}")
             #logger.debug(" issue 12314405 to check" )
             #for prot1 in rhog_recs:
                 #logger.debug("we are removing due to omamer signleton hog |*|" + str(prot1.id))
@@ -663,54 +641,27 @@ def merge_rhogs2(hogmaps, rhogs_prots, conf_infer_roothogs):
         file_out_merge.write("\n")
     file_out_merge.close()
 
-    counter_merged_prots=0
-    newhost= ""
-    rhogs_host_size = 0
+    counter_merged_prots = 0
     for cluster in cluster_rhogs_list:
-        if len(cluster)>30:
-            print(len(cluster))
-        #prots = [rhogs_prots[hog] for hog in cluster]
-         #  cluster[0] #
-        found = False
-
-        while not found and len(cluster)>0:
-            host_hog = min(cluster)
-            if host_hog in rhogs_prots:
-                found = True
-                rhogs_host_size = len(rhogs_prots[host_hog])
-            else:
-                # logger print rhog
-                cluster.remove(host_hog)
-
-        all_prots = []
-        all_prots2 =[]
-        for hog in cluster:
-            # todo check, create smallers clusters
-            if len(all_prots) < conf_infer_roothogs.big_rhog_size:
-                if hog in rhogs_prots:
-                    all_prots += rhogs_prots[hog]
-                    del rhogs_prots[hog]
-            else:
-                if newhost:
-                    if len(all_prots2) < conf_infer_roothogs.big_rhog_size:
-                        if hog in rhogs_prots:
-                            all_prots2 += rhogs_prots[hog]
-                            del rhogs_prots[hog]
-                    else:
-                        print("cluster is very big "+str(len(cluster)))
-                else:
-                    newhost = hog
-
-        if newhost:
-            all_prots_uniq2 = list(set(all_prots2))  # there might be repeated prots
-            rhogs_prots[newhost] = all_prots_uniq2
-
-        all_prots_uniq = list(set(all_prots))  # there might be repeated prots
-        rhogs_prots[host_hog] = all_prots_uniq
-        # merging D0562038 and D0559070
-        # tr | C3ZG56 | C3ZG56_BRAFL HOG: D0562038, tr | H2Y1V7 | H2Y1V7_CIOIN HOG: D0562038, tr | C3ZG56 | C3ZG56_BRAFL HOG: D0559070, tr | H2Y1V7 | H2Y1V7_CIOIN HOG: D0559070
-        if len(all_prots_uniq) > rhogs_host_size:
-            counter_merged_prots += len(all_prots_uniq)
+        present = sorted(hog for hog in cluster if hog in rhogs_prots)
+        if not present:
+            continue
+        host_size = len(rhogs_prots[present[0]])
+        # the rootHOGs of a cluster are merged in order into one rootHOG named after the first (smallest)
+        # one; a rootHOG that would make it bigger than big_rhog_size starts a new one, otherwise the
+        # merge would make filter_big_roothogs remove proteins from small families (issue #114)
+        chunks = []
+        for hog in present:
+            if not chunks or len(chunks[-1][1]) + len(rhogs_prots[hog]) > conf_infer_roothogs.big_rhog_size:
+                chunks.append((hog, []))
+            chunks[-1][1].extend(rhogs_prots.pop(hog))
+        if len(chunks) > 1:
+            logger.info("cluster of %d rootHOGs with %d proteins exceeds --big-rhog-size, merged into %d rootHOGs",
+                        len(present), sum(len(prots) for _, prots in chunks), len(chunks))
+        for host, prots in chunks:
+            rhogs_prots[host] = list(dict.fromkeys(prots))  # there might be repeated prots
+        if len(rhogs_prots[present[0]]) > host_size:
+            counter_merged_prots += len(rhogs_prots[present[0]])
         # otherwise, merging didn't help
 
     print(len(rhogs_prots),counter_merged_prots)
@@ -833,86 +784,35 @@ def collect_unmapped_singleton(rhogs_prots, unmapped, prot_recs_all, unmapped_si
     logger.debug(f"collected sequence records of {len(singleton_recs)} singleton proteins.")
 
     singleton_unmapped_recs = unmapped_recs + singleton_recs
+    for rec in singleton_unmapped_recs:
+        ptrace.member_event(rec.id, "infer_roothogs", "sent_to_clustering")
     SeqIO.write(singleton_unmapped_recs, unmapped_singleton_fasta , "fasta")
     logger.debug(f"Wrote {len(singleton_unmapped_recs)} sequences of unmapped and singleton proteins to {unmapped_singleton_fasta}.")
-    return len(singleton_unmapped_recs)
+    return singleton_unmapped_recs
 
 
-def run_linclust(fasta_to_cluster="singleton_unmapped.fa"):   # todo move run_linclust to _wrapper.py .  see easy-cluster below.
-    # todo: change FastOMA.nf to assgin more cpus to infer_roothog step.  mmseqs uses all cpus by default  # num_threads = 10  , --threads " + str(num_threads) + "
-    command_clust = mmseqs_executable_path +" easy-cluster  " + fasta_to_cluster + " singleton_unmapped tmp_linclust"
-    # easy-cluster is much better than easy-linclust but a bit slower. todo: make it as an arugment for user
+def write_clusters(clusters, address_rhogs_folder, min_rhog_size, source="mmseqs"):
+    """write the clusters (lists of SeqRecords, e.g. from mmseqs or diamond) with at least min_rhog_size
+    proteins of at least two species as rootHOG files HOG_clust<n>.fa, n starting at 10000.
 
-    logger.debug("clustering rooting started " + command_clust)
-    process = subprocess.Popen(command_clust.split(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    output, error = process.communicate()
-    logger.debug(f"clustering rooting finished with returncode {process.returncode}.")
-    if process.returncode != 0:
-        logger.error(f"mmseqs easy-cluster failed with returncode {process.returncode}.")
-        logger.error(f"stdout:\n{output.decode('utf-8')}\n******************")
-        logger.error(f"stderr:\n{error.decode('utf-8')}\n******************")
-        raise RuntimeError("mmseqs easy-cluster failed.")
-    return "singleton_unmapped_all_seqs.fasta"  # the fasta-like file of clusters
-
-
-def write_clusters(fasta_clustered, address_rhogs_folder, min_rhog_size):
-    """parse the fasta-like output of mmseqs linclust and write each cluster
-
-    The format is described here: https://github.com/soedinglab/MMseqs2/wiki#cluster-fasta-like-format
-    Example:
-        >O67032                                 <- cluster 1
-        >sp|O67032|RF1_AQUAE                    <- member1 of cluster 1
-        MLKEAYISRLDKLQEKYRKLQEELSKPEVIQD...
-        >sp|O84026|RF1_CHLTR                    <- member2 of cluster 1
-        MEIKVLECLKRLEEVEKQISDPNIFSNPKEYS...
-        >sp|P47500|RF1_MYCGE                    <- member3 of cluster 1
-        MDFDKQLFFNVEKIVELTEQLEKDLNKPNLSF...
-        >O66429                                 <- cluster 2
-        >sp|O66429|EFTU_AQUAE                   <- member1 of cluster 2
-        MAKEKFERTKEHVNVGTIGHVDHGKS
-        >sp|P0CD71|EFTU_CHLTR                   <- member1 of cluster 1
-        MSKETFQRNKPHINIGTIGHVDHGKTTLTAAITRAL
-    """
-
-    with open(fasta_clustered, 'rt') as cluster_file:
-        previous_line_start = " "
-        clusters = []
-        cluster = []
-        for line in cluster_file:
-            line_strip = line.strip()
-            if previous_line_start == " ":
-                clusters = []
-                cluster = []
-            elif line_strip[0] == ">" and previous_line_start == ">":  # new cluster started at previous line
-                if len(cluster) >= 5:
-                    # more than one records [ID1, seq1,ID2, seq2, newcluster_id], i.e. non-trivial cluster
-                    clusters.append(cluster[:-1])  # last item is the id of new cluster
-                cluster = [line_strip]
-            elif line_strip[0] == ">" and previous_line_start != ">":
-                cluster.append(line_strip)
-            elif line_strip[0] != ">":
-                cluster.append(line_strip)
-            previous_line_start = line_strip[0]
-
-    # for last cluster
-    if len(cluster) >= 4:  # more than one records  [ID1, seq1,ID2, seq2]
-        clusters.append(cluster)
-    logger.debug(f"Number of non-trivial linclust clusters raw is {len(clusters)}.")
-
+    Clusters of a single species are discarded: genes from the same species tend to cluster together.
+    `source` (the clusterer) is recorded in the protein trace. Returns the number of rootHOGs written."""
     cluster_iter = 10000
     for cluster in clusters:
-        # cluster is like ['>sp|O67032|RF1_AQUAE', 'MLKEAYISRLDKLQEKYRKLQEELSKPEVIQD...', ...], i.e. an id and its sequence.
-        # thus, check for double the min_rhog_size to have at least min_rhog_size proteins
-        if len(cluster) >= 2 * min_rhog_size:
-            species_names = set([])     # it seems that genes from same species tend to cluster together, discard such clusters
-            for pr_idi in range(int(len(cluster)/2)):
-                species_name = cluster[pr_idi*2].split(" ")[0].split("||")[1]
-                species_names.add(species_name)
+        member_ids = [rec.id for rec in cluster]
+        if len(cluster) >= min_rhog_size:
+            species_names = {rec.id.split("||")[1] for rec in cluster}
             if len(species_names) > 1:
-                with open(address_rhogs_folder + "/HOG_clust" + str(cluster_iter) + ".fa", "w") as file_idx:
-                    for line in cluster:
-                        file_idx.write(line + "\n")
+                SeqIO.write(cluster, os.path.join(address_rhogs_folder, f"HOG_clust{cluster_iter}.fa"), "fasta")
+                for member in member_ids:
+                    ptrace.member_event(member, "infer_roothogs", "roothog_written", f"clust{cluster_iter}", f"size={len(member_ids)} source={source}")
                 cluster_iter += 1
+            else:
+                for member in member_ids:
+                    ptrace.member_event(member, "infer_roothogs", "cluster_single_species_discarded", "", f"size={len(member_ids)}")
+        else:
+            for member in member_ids:
+                ptrace.member_event(member, "infer_roothogs", "cluster_too_small", "", f"size={len(member_ids)}")
     return cluster_iter - 10000
 
 
@@ -937,7 +837,15 @@ def parse_isoform_files(species_names, folder=None):
     return isoform_by_gene_all
 
 
-def select_best_isoforms(species_names, isoform_by_gene_all, hogmaps):
+def select_best_isoforms(species_names, isoform_by_gene_all, hogmaps, proteome_ids=None):
+    """the isoform with the best OMAmer family score of each gene, and the other isoforms.
+
+    proteome_ids: species -> the proteins that passed the length filter, either as a set of ids or as
+    a dict id -> sequence length. If no isoform of a gene has a hit (always the case with --denovo),
+    an isoform in proteome_ids is selected: one that is too short or missing from the proteome would
+    take the whole gene with it (issue #114). With lengths, it is the longest one (the first of
+    equally long ones), otherwise the first one; a fragment listed first would not cluster with its
+    orthologs. Without proteome_ids, the first one."""
     isoform_selected = {}
     isoform_not_selected = {}
 
@@ -946,9 +854,18 @@ def select_best_isoforms(species_names, isoform_by_gene_all, hogmaps):
         isoform_selected[species_name] = []
         isoform_list_sp = isoform_by_gene_all[species_name]
         hogmaps_sp = hogmaps[species_name]
+        in_proteome = proteome_ids[species_name] if proteome_ids is not None else None
         for isoform_list in isoform_list_sp:
             score_isof_best = 0
-            protname_best = isoform_list[0]  # to keep the order if all of the isoforms' omamer score are 'na'
+            # to keep the order if all of the isoforms' omamer score are 'na'
+            if in_proteome is None:
+                protname_best = isoform_list[0]
+            elif isinstance(in_proteome, dict):
+                # max() returns the first of equally long ones
+                protname_best = max((i for i in isoform_list if i in in_proteome),
+                                    key=lambda i: in_proteome[i], default=isoform_list[0])
+            else:
+                protname_best = next((i for i in isoform_list if i in in_proteome), isoform_list[0])
             for isoform_name in isoform_list:
                 if isoform_name in hogmaps_sp:
 
@@ -977,6 +894,9 @@ def select_best_isoforms(species_names, isoform_by_gene_all, hogmaps):
 
             isoform_selected[species_name].append(protname_best)
             isoform_not_selected[species_name].extend([i for i in isoform_list if i != protname_best])  # flatten for all
+            for i in isoform_list:
+                if i != protname_best:
+                    ptrace.event(species_name, i, "infer_roothogs", "isoform_not_selected", "", f"selected={protname_best}")
 
     return isoform_selected, isoform_not_selected
 
@@ -1023,6 +943,59 @@ def filter_hogmaps_by_isoforms(hogmaps, non_selected_isoforms):
                 hogmaps_selected_isof[species][prot]=hogmap[prot]
 
     return hogmaps_selected_isof
+
+
+def filter_unmapped_by_isoforms(unmapped, non_selected_isoforms):
+    """unmapped proteins without the isoforms that were not selected (issue #114)."""
+    filtered = collections.defaultdict(list)
+    for species, prots in unmapped.items():
+        non_selected = set(non_selected_isoforms.get(species, ()))
+        filtered[species] = [prot for prot in prots if prot not in non_selected]
+    return filtered
+
+
+def dropped_isoforms(prot_recs_all, hogmaps, unmapped, isoform_data):
+    """species -> the proteins that are left out because another isoform of their gene was selected.
+
+    Only isoforms whose selected isoform is kept (has hits or is unmapped) count, otherwise the gene
+    would be lost."""
+    dropped = {}
+    if not isoform_data:
+        return dropped
+    for species, prots in prot_recs_all.items():
+        kept = set(hogmaps.get(species, ())).union(unmapped.get(species, ()))
+        dropped[species] = {iso for main, gene in zip(isoform_data['selected_isoforms'].get(species, ()),
+                                                      isoform_data['isoform_by_gene'].get(species, ()))
+                            if main in kept for iso in gene if iso != main and iso in prots}
+    return dropped
+
+
+def check_all_proteins_accounted(prot_recs_all, hogmaps, unmapped, isoform_data=None):
+    """check that every protein that passed the length filter has OMAmer hits, is unmapped, or is an
+    isoform of a gene for which another isoform was selected, and that it is only one of these, once
+    (issue #114).
+
+    A protein that is unmapped although it has hits, or unmapped twice, is logged as an error and kept
+    only once, mapped. Proteins that are none of these are added to unmapped, so they still reach the
+    clustering of unmapped proteins. Returns the latter."""
+    for species, prots in list(unmapped.items()):
+        mapped = hogmaps.get(species, {})
+        clean = [prot for prot in dict.fromkeys(prots) if prot not in mapped]
+        if len(clean) != len(prots):
+            invariant_violated(logger.error, f"{species}: {len(prots) - len(clean)} unmapped proteins are repeated "
+                                             f"or have hits, e.g. {sorted(set(prots) - set(clean))[:5]}")
+            unmapped[species] = clean
+    isoforms = dropped_isoforms(prot_recs_all, hogmaps, unmapped, isoform_data)
+    lost = []
+    for species, prots in prot_recs_all.items():
+        known = set(hogmaps.get(species, ())).union(unmapped.get(species, ()), isoforms.get(species, ()))
+        lost.extend((species, prot) for prot in prots if prot not in known)
+    if lost:
+        invariant_violated(logger.warning, f"{len(lost)} proteins would have been lost before grouping them "
+                                           f"into rootHOGs, treated as unmapped: {lost[:5]}")
+        for species, prot in lost:
+            unmapped[species].append(prot)
+    return lost
 
 
 def cluster_rhogs_nx(cluster_rhogs_list, candidates_pair):

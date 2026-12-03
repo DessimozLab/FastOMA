@@ -70,15 +70,15 @@ def read_species_tree(species_tree_address):
     elif format_tree == "nwk":
         try:
             species_tree = Tree(species_tree_address, format=1)
-        except:
+        except Exception:
             try:
                 species_tree = Tree(species_tree_address)
-            except:
+            except Exception:
                 logger.error("Format of species tree is not known or the file doesn't exist "+species_tree_address )
-                sys.exit()
+                sys.exit(1)
     else:
         logger.error("For now we accept phyloxml or nwk format for input species tree.or the file doesn't exist "+species_tree_address)
-        sys.exit()
+        sys.exit(1)
 
     return species_tree
 
@@ -253,7 +253,10 @@ def prepare_species_tree(rhog_i: List[SeqRecord], species_tree: Tree, rhogid: st
     orthoxml_to_newick.py function for extracting orthoxml_to_newick.py subtree from the input species tree  orthoxml_to_newick.py.k.orthoxml_to_newick.py pruning,
     based on the names of species in the rootHOG.
 
-    output: species_tree (pruned), species_names_rhog, prot_names_rhog
+    output: species_tree (pruned), species_names_rhog, prot_names_rhog, full_species_tree (unpruned,
+    with the `size` feature set) -- kept around so that scores computed later (e.g. ImpliedLosses,
+    TCSScore) can be evaluated against the real species tree topology, not just the species present
+    in this rootHOG.
     """
     assert len(rhog_i) > 0, 'input hog_i is empty, probably previous step find_rhog has issue, rhogs/HOG_B0'+rhogid+'is empty?'
     species_names_rhog = []
@@ -275,9 +278,15 @@ def prepare_species_tree(rhog_i: List[SeqRecord], species_tree: Tree, rhogid: st
     for n in species_tree.traverse():
         n.add_feature("size", len(n))
 
-    mrca = species_tree.get_common_ancestor(species_names_uniqe)
-    mrca.prune(species_names_uniqe, preserve_branch_length=True)
-    return mrca, species_names_rhog, prot_names_rhog
+    full_species_tree = species_tree.copy()
+
+    if len(species_names_uniqe) == 1:
+        # get_common_ancestor of a single name returns the tree root, not the species itself
+        mrca = species_tree.search_nodes(name=next(iter(species_names_uniqe)))[0]
+    else:
+        mrca = species_tree.get_common_ancestor(species_names_uniqe)
+        mrca.prune(species_names_uniqe, preserve_branch_length=True)
+    return mrca, species_names_rhog, prot_names_rhog, full_species_tree
 
 
 def label_sd_internal_nodes(tree_out, threshold_dubious_sd):
@@ -447,16 +456,13 @@ class MSAFilter:
                 msa_filt_row_col_raw = self.msa_filter_row(msa_filt_col)
                 msa_filt_row_col = self.remove_empty_columns(msa_filt_row_col_raw)
 
-        # compare msa_filt_row_col and msa_filt_col,
-        if len(msa_filt_row_col) != len(msa_filt_col):  # some sequences are removed
-            set_prot_before = set([i.id for i in msa_filt_col])
-            set_prot_after = set([i.id for i in msa_filt_row_col])
-            proteins_to_be_removed = set_prot_before - set_prot_after
-            for prot_to_remove in proteins_to_be_removed:
-                logger.debug("** we are removing the sequence " + str(prot_to_remove) + " due to trimming")
-                # we may want to tag it in the hog object
-        else:
+        if len(msa_filt_row_col) == len(msa_filt_col):  # the row filter removed nothing
             msa_filt_row_col = msa_filt_col
+        # rows can be dropped by the row filter and by the column filter (rows that are left with
+        # fewer than 2 columns); both must be reported (issue #113)
+        proteins_to_be_removed = {rec.id for rec in msa} - {rec.id for rec in msa_filt_row_col}
+        for prot_to_remove in proteins_to_be_removed:
+            logger.debug("** we are removing the sequence " + str(prot_to_remove) + " due to trimming")
         return msa_filt_row_col, proteins_to_be_removed
 
     def msa_filter_col(self, msa):
@@ -527,10 +533,10 @@ class MSAFilterElbow(MSAFilter):
         ratios = self._get_gap_ratios(msa)
         # compute points (gap_ratio, frac_of_cols) where frac_of_cols is the fraction of columns that has a lower gap ratio
         gap_ratio_and_col_frac = np.array([(r, sum(ratios < r) / len(ratios)) for r in ratios])
-        # off diagonal distance can be computed by np.cross(p1 - [0,0], pnt - [0,0]) / dist([1,1] - [0,0])
-        # divider is constant for all points (can be left away)
-        p1 = np.array([1, 1])
-        dist_from_diag = np.cross(gap_ratio_and_col_frac, p1, axisa=1)
+        # off diagonal distance is the 2D cross product of the point with [1,1] (x - y), divided by
+        # dist([1,1] - [0,0]); the divider is constant for all points (can be left away). Not np.cross:
+        # numpy 2 no longer supports 2D vectors there.
+        dist_from_diag = gap_ratio_and_col_frac[:, 0] - gap_ratio_and_col_frac[:, 1]
         idx = abs(dist_from_diag).argsort()
         k = idx[-1]
         threshold = gap_ratio_and_col_frac[k][0]

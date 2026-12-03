@@ -4,11 +4,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "FastOMA"
-dynamic = ["version"]
+version = "0.6.0"
 description = "FastOMA - a package to infer orthology information among proteomes"
 readme = "README.md"
 license = { text = "MPL-2.0" }
-requires-python = ">=3.8,<3.13"   # ete3 incompatible with >=3.13
+requires-python = ">=3.9,<3.13"   # ete3 incompatible with >=3.13
 authors = [
     { name = "Sina Majidian", email = "sina.majidian@gmail.com" },
     { name = "Adrian Altenhoff", email = "adrian.altenhoff@inf.ethz.ch" }
@@ -27,7 +27,7 @@ dependencies = [
 
 [project.optional-dependencies]
 nextflow = [
-    "nextflow"
+    "nextflow>=25.10"
 ]
 report = [
     "papermill",
@@ -44,22 +44,20 @@ fastoma-collect-subhogs = "FastOMA.collect_subhogs:fastoma_collect_subhogs"
 fastoma-infer-roothogs = "FastOMA.infer_roothogs:fastoma_infer_roothogs"
 fastoma-infer-subhogs = "FastOMA.infer_subhogs:fastoma_infer_subhogs"
 fastoma-helper = "FastOMA.helper_scripts:main"
+fastoma-protein-trace = "FastOMA.protein_trace:fastoma_protein_trace"
 
 [project.urls]
 Homepage = "https://github.com/DessimozLab/FastOMA"
-
-[tool.hatch.version]
-path = "FastOMA/__init__.py"
 
 [tool.hatch.build.targets.sdist]
 include = [
     "/FastOMA",
 ]
 
-[tool.hatch.envs.default]
-features = [
-    "report",
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "tools(*names): needs external binaries (mafft, FastTree, mmseqs, diamond, omamer); skipped if missing",
+    "slow: takes more than a few seconds; deselect with -m 'not slow'",
 ]
-
-[[tool.hatch.envs.hatch-test.matrix]]
-python = ["3.12", "3.11", "3.10", "3.9"]
+xfail_strict = true

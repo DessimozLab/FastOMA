@@ -1,5 +1,11 @@
 // Import nf-schema functions
-include { validateParameters; paramsHelp; paramsSummaryLog } from 'plugin/nf-schema'
+include { validateParameters; paramsSummaryLog } from 'plugin/nf-schema'
+
+// With Nextflow 26, values given on the command line reach the pipeline as strings (`--report false`
+// is the string "false", which is truthy; `--memory_multiplier 2` is "2"), even after
+// validateParameters(). Boolean and numeric params are therefore read with
+// `.toString().toBoolean()` and `.toString() as BigDecimal` wherever they are used, also in the
+// config files.
 
 
 //Set dynamic defaults for input/output paths before validation
@@ -88,7 +94,7 @@ process check_input{
   publishDir params.output_folder, mode: 'copy'
 
   input:
-    path proteome_folder
+    tuple val(proteome_names), path(proteome_files, stageAs: 'proteome_files/?/*')
     path hogmap_folder
     path species_tree
     path omamerdb
@@ -98,12 +104,15 @@ process check_input{
     val "check_completed"
   script:
     """
-    fastoma-check-input --proteomes ${proteome_folder} \
+    ${linkProteomeFolder(proteome_names, proteome_files)}
+    fastoma-check-input --proteomes proteome \
                         --species-tree ${species_tree} \
                         --out-tree species_tree_checked.nwk \
                         --splice ${splice_folder} \
                         --hogmap ${hogmap_folder} \
                         --omamer_db ${omamerdb} \
+                        ${ params.denovo.toString().toBoolean() ? "--denovo" : "" } \
+                        --clusterer ${params.clusterer} \
                         -vv
     """
 }
@@ -111,22 +120,23 @@ process check_input{
 
 process omamer_run{
   label "process_single"
-  tag "$proteome"
+  tag "$proteome_name"
 
   publishDir params.hogmap_folder, mode: 'copy'
 
   input:
-  tuple path(proteome), path(omamer_db), path(precomputed_hogmap_folder), val(ready)
+  // proteome: the real path of the proteome file, proteome_name: its name in the proteome folder
+  tuple val(proteome_name), path(proteome), path(omamer_db), path(precomputed_hogmap_folder), val(ready)
 
   output:
   path "*.hogmap"
 
   script:
   """
-    if [ -f ${precomputed_hogmap_folder}/${proteome}.hogmap ] ; then
-        cp ${precomputed_hogmap_folder}/${proteome}.hogmap  ${proteome}.hogmap
+    if [ -f ${precomputed_hogmap_folder}/${proteome_name}.hogmap ] ; then
+        cp ${precomputed_hogmap_folder}/${proteome_name}.hogmap  ${proteome_name}.hogmap
     else
-        omamer search -n 10 --db ${omamer_db} --query ${proteome} --out ${proteome}.hogmap
+        omamer search -n 10 --db ${omamer_db} --query ${proteome} --out ${proteome_name}.hogmap
     fi
   """
 }
@@ -135,25 +145,41 @@ process omamer_run{
 process infer_roothogs{
   label "process_medium"
   
-  publishDir params.temp_output, enabled: params.debug_enabled
+  publishDir params.temp_output, enabled: params.debug_enabled.toString().toBoolean()
 
   input:
     path hogmaps, stageAs: "hogmaps/*"
-    path proteome_folder
+    tuple val(proteome_names), path(proteome_files, stageAs: 'proteome_files/?/*')
     path splice_folder
+    val  nr_species       // these two size the memory request (conf/base.config)
+    val  proteome_bytes
 
   output:
     path "omamer_rhogs"
     path "gene_id_dic_xml.pickle"
     path "selected_isoforms" , optional: true
+    path "protein_events_*.events", optional: true, emit: protein_events
 
   script:
+    // the clustering gets 60% of the task memory, at least 2 GB: below ~1.1 GB the mmseqs prefilter stops with
+    // "Cannot fit databases" even for a few sequences (with less task memory, e.g. a custom config, mmseqs can
+    // exceed it); for diamond (-M) it is not a hard limit either
     """
-       fastoma-infer-roothogs  --proteomes ${proteome_folder} \
+       ${linkProteomeFolder(proteome_names, proteome_files)}
+       fastoma-infer-roothogs  --proteomes proteome \
                                --hogmap hogmaps \
                                --splice ${splice_folder} \
                                --out-rhog-folder "omamer_rhogs" \
                                --min-sequence-length ${params.min_sequence_length} \
+                               ${ params.denovo.toString().toBoolean() ? "--denovo" : "" } \
+                               --clusterer ${params.clusterer} \
+                               --cluster-threads ${task.cpus} \
+                               ${ task.memory ? "--cluster-memory-limit ${Math.max(2048L, (task.memory.toMega() * 0.6) as long)}M" : "" } \
+                               ${ params.cluster_coverage != null ? "--cluster-coverage ${params.cluster_coverage}" : "" } \
+                               ${ params.cluster_cov_mode != null ? "--cluster-cov-mode ${params.cluster_cov_mode}" : "" } \
+                               ${ params.cluster_min_seq_id != null ? "--cluster-min-seq-id ${params.cluster_min_seq_id}" : "" } \
+                               ${ params.mmseqs_sensitivity != null ? "--mmseqs-sensitivity ${params.mmseqs_sensitivity}" : "" } \
+                               ${ params.protein_trace.toString().toBoolean() ? "--protein-trace" : "" } \
                                -vv
     """
 }
@@ -180,26 +206,28 @@ process batch_roothogs{
 
 
 process hog_big{
-  cpus { 4 }
   memory { 
     def max_filesize = Utils.getMaxFileSize(rhogsbig)
     def mem_base = Utils.mem_cat( max_filesize, nr_species as int )
-    return [6.GB, mem_base].max() * params.memory_multiplier * task.attempt
+    // the levels inferred in parallel hold disjoint genes, so the data scales with the rootHOG only;
+    // each cpu may run its own mafft/FastTree process, which adds a fixed overhead
+    def mem_per_cpu = 512.MB * task.cpus
+    return ([6.GB, mem_base].max() + mem_per_cpu) * (params.memory_multiplier.toString() as BigDecimal) * task.attempt
   }
   time {
     def max_filesize = Utils.getMaxFileSize(rhogsbig)
     def time_base = Utils.time_cat(max_filesize, nr_species as int)
-    return [2.h, time_base].max() * params.time_multiplier * task.attempt 
+    return [2.h, time_base].max() * (params.time_multiplier.toString() as BigDecimal) * task.attempt 
   }
 
-  publishDir path: params.temp_output, enabled: params.debug_enabled, pattern: "pickle_hogs"
-  publishDir path: params.msa_folder, enabled: params.write_msas, pattern: "*fa"
-  publishDir path: params.genetrees_folder, enabled: params.write_genetrees, pattern: "*nwk"
-  publishDir path: params.genetrees_folder, enabled: params.write_genetrees, pattern: "*tsv"
-  publishDir path: params.genetrees_folder, enabled: params.write_genetrees, pattern: "*tsv.gz"
+  publishDir path: params.temp_output, enabled: params.debug_enabled.toString().toBoolean(), pattern: "pickle_hogs"
+  publishDir path: params.msa_folder, enabled: params.write_msas.toString().toBoolean(), pattern: "*fa"
+  publishDir path: params.genetrees_folder, enabled: params.write_genetrees.toString().toBoolean(), pattern: "*nwk"
+  publishDir path: params.genetrees_folder, enabled: params.write_genetrees.toString().toBoolean(), pattern: "*tsv"
+  publishDir path: params.genetrees_folder, enabled: params.write_genetrees.toString().toBoolean(), pattern: "*tsv.gz"
 
   input:
-    each rhogsbig
+    each path(rhogsbig)
     path species_tree
     val nr_species
 
@@ -209,6 +237,7 @@ process hog_big{
     path "*.nwk" , optional: true  // gene trees  if write True
     path "*.tsv", optional: true
     path "*.tsv.gz", optional: true
+    path "protein_events_*.events", optional: true, emit: protein_events
 
   script:
     """
@@ -216,27 +245,32 @@ process hog_big{
                                --species-tree ${species_tree} \
                                --output-pickles pickle_hogs \
                                --parallel  \
+                               --threads ${task.cpus} \
                                -vv \
                                --msa-filter-method ${params.filter_method} \
                                --gap-ratio-row ${params.filter_gap_ratio_row} \
                                --gap-ratio-col ${params.filter_gap_ratio_col} \
                                --number-of-samples-per-hog ${params.nr_repr_per_hog} \
-                               ${ params.write_msas ? "--msa-write" : ""} \
-                               ${ params.write_genetrees ? "--gene-trees-write" : ""}
+                               ${ params.write_msas.toString().toBoolean() ? "--msa-write" : ""} \
+                               ${ params.write_genetrees.toString().toBoolean() ? "--gene-trees-write" : ""} \
+                               ${ params.disable_completeness_score.toString().toBoolean()   ? "--no-store-completeness-score" : "" } \
+                               ${ params.disable_implied_losses_score.toString().toBoolean() ? "--no-store-implied-losses-score" : "" } \
+                               ${ params.disable_tcs_score.toString().toBoolean()            ? "--no-store-tcs-score" : "" } \
+                               ${ params.protein_trace.toString().toBoolean() ? "--protein-trace" : "" }
     """
 }
 
 process hog_rest{
   label "process_single"
 
-  publishDir path: params.temp_output, enabled: params.debug_enabled, pattern: "pickle_hogs"
-  publishDir path: params.msa_folder, enabled: params.write_msas, pattern: "*fa"
-  publishDir path: params.genetrees_folder, enabled: params.write_genetrees, pattern: "*nwk"
-  publishDir path: params.genetrees_folder, enabled: params.write_genetrees, pattern: "*tsv"
-  publishDir path: params.genetrees_folder, enabled: params.write_genetrees, pattern: "*tsv.gz"
+  publishDir path: params.temp_output, enabled: params.debug_enabled.toString().toBoolean(), pattern: "pickle_hogs"
+  publishDir path: params.msa_folder, enabled: params.write_msas.toString().toBoolean(), pattern: "*fa"
+  publishDir path: params.genetrees_folder, enabled: params.write_genetrees.toString().toBoolean(), pattern: "*nwk"
+  publishDir path: params.genetrees_folder, enabled: params.write_genetrees.toString().toBoolean(), pattern: "*tsv"
+  publishDir path: params.genetrees_folder, enabled: params.write_genetrees.toString().toBoolean(), pattern: "*tsv.gz"
 
   input:
-    each rhogsrest
+    each path(rhogsrest)
     path species_tree
   output:
     path "pickle_hogs"
@@ -244,18 +278,24 @@ process hog_rest{
     path "*.nwk" , optional: true  // gene trees  if write True
     path "*.tsv", optional: true
     path "*.tsv.gz", optional: true
+    path "protein_events_*.events", optional: true, emit: protein_events
   script:
     """
         fastoma-infer-subhogs --input-rhog-folder ${rhogsrest}  \
                               --species-tree ${species_tree} \
                               --output-pickles pickle_hogs \
+                              --threads ${task.cpus} \
                               -vv \
                               --msa-filter-method ${params.filter_method} \
                               --gap-ratio-row ${params.filter_gap_ratio_row} \
                               --gap-ratio-col ${params.filter_gap_ratio_col} \
                               --number-of-samples-per-hog ${params.nr_repr_per_hog} \
-                              ${ params.write_msas ? "--msa-write" : ""} \
-                              ${ params.write_genetrees ? "--gene-trees-write" : ""}
+                              ${ params.write_msas.toString().toBoolean() ? "--msa-write" : ""} \
+                              ${ params.write_genetrees.toString().toBoolean() ? "--gene-trees-write" : ""} \
+                              ${ params.disable_completeness_score.toString().toBoolean()   ? "--no-store-completeness-score" : "" } \
+                              ${ params.disable_implied_losses_score.toString().toBoolean() ? "--no-store-implied-losses-score" : "" } \
+                              ${ params.disable_tcs_score.toString().toBoolean()            ? "--no-store-tcs-score" : "" } \
+                              ${ params.protein_trace.toString().toBoolean() ? "--protein-trace" : "" }
     """
 }
 
@@ -293,6 +333,31 @@ process collect_subhogs{
     """
 }
 
+process protein_trace {
+  label "process_single"
+  publishDir params.output_folder, mode: 'copy'
+
+  input:
+    tuple val(proteome_names), path(proteome_files, stageAs: 'proteome_files/?/*')
+    path events, stageAs: "events/*"
+    path roothogs_tsv
+    val  id_transform
+
+  output:
+    path "protein_fates.tsv"
+    path "protein_events.tsv.gz"
+    path "protein_trace_summary.txt"
+
+  script:
+    """
+        ${linkProteomeFolder(proteome_names, proteome_files)}
+        python -m FastOMA.protein_trace --proteomes proteome \
+                                        --events events/ \
+                                        --roothog-tsv ${roothogs_tsv} \
+                                        --id-transform ${id_transform}
+    """
+}
+
 process extract_pairwise_ortholog_relations {
   label "process_medium"
   publishDir params.output_folder, mode: 'copy'
@@ -319,7 +384,7 @@ process fastoma_report {
   input:
     path notebook
     path orthoxml
-    path proteome_folder
+    tuple val(proteome_names), path(proteome_files, stageAs: 'proteome_files/?/*')
     path species_tree_checked
 
   output:
@@ -334,11 +399,12 @@ process fastoma_report {
         >&2 echo "Ensure you have installed fastoma with the 'report' feature\n (e.g. pip install fastoma[report])"
         exit 1
     fi
+    ${linkProteomeFolder(proteome_names, proteome_files)}
     papermill $notebook \
               report.ipynb \
               -p output_folder "./" \
               -p min_sequence_length ${params.min_sequence_length} \
-              -p proteome_folder "$proteome_folder"
+              -p proteome_folder proteome
 
     jupyter nbconvert --to html report.ipynb
     """
@@ -372,6 +438,19 @@ def resolveFolderParam(input_root_ch, param_value, default_subdir, required=true
     } else {
         return resolveSubPath(input_root_ch, default_subdir, 'dir', required)
     }
+}
+
+
+// Shell commands that rebuild the proteome folder as `proteome/` in the task directory, from the proteome
+// files staged with `tuple val(names), path(files, stageAs: 'proteome_files/?/*')`.
+// The files are staged by their real path, not through the proteome folder: a container only mounts the
+// folders of the staged inputs, so proteome files that are symlinks to files elsewhere were not readable
+// inside the container (singularity/docker). They keep their name in the proteome folder, e.g. if
+// ANOGA.fa is a symlink to UP000007062_7165.fasta.
+def linkProteomeFolder(names, files) {
+    def staged = [files].flatten()   // a single file is not a list
+    def links = [names, staged].transpose().collect { name, f -> "ln -s '../${f}' 'proteome/${name}'" }
+    return (["mkdir proteome"] + links).join("\n")
 }
 
 
@@ -426,17 +505,23 @@ def handleDeprecatedParameters() {
 workflow {
     handleDeprecatedParameters()
 
-    // Print help message if requested
-    if (params.help) {
-        log.info paramsHelp("nextflow run FastOMA.nf")
+    // nf-schema prints the help message for --help, --help <parameter> and --helpFull
+    // (validation.help.enabled), but does not stop the run
+    if (params.help || params.containsKey('helpFull')) {
         exit 0
     }
 
     // Validate input parameters
     validateParameters()
 
-    // Print parameter summary
-    log.info paramsSummaryLog(workflow)
+    // Print parameter summary. nf-schema 2.x fails here if a single container is set for all processes
+    // (the docker/singularity profiles), https://github.com/nextflow-io/nf-schema/issues/239; the
+    // summary is only informational, so continue without it. Fixed in nf-schema 3.x (Nextflow >= 26.04).
+    try {
+        log.info paramsSummaryLog(workflow)
+    } catch (Exception e) {
+        log.warn "Could not print the parameter summary (possibly nf-schema issue #239): ${e}"
+    }
 
     // Detect input type 
     def inputType = detectInputType(params.input)
@@ -459,25 +544,50 @@ workflow {
     proteomes = proteome_folder.flatMap { dir ->
         // Use file() to list files, don't create new channels
         def proteomeDir = file(dir.toString())
-        return proteomeDir.listFiles().findAll { 
-            it.name.endsWith('.fa') || it.name.endsWith('.fasta')
-        } 
+        // not listFiles(): for a symlinked folder it returns the link itself instead of the
+        // folder's content (#83). Files.list() follows the link.
+        def entries = java.nio.file.Files.list(proteomeDir).withCloseable { it.toList() }
+        // skip hidden files, e.g. the ._<name> AppleDouble files of archives made on macOS
+        def fastas = entries.findAll {
+            !it.name.startsWith('.') && (it.name.endsWith('.fa') || it.name.endsWith('.fasta'))
+        }
+        if (!fastas) {
+            // otherwise all later steps get no input and the run ends "successfully" after check_input
+            error "No proteome files (*.fa or *.fasta) found in ${proteomeDir}"
+        }
+        // [name in the proteome folder, real path]: the real path, so that the container mounts the folder
+        // of the actual file, also if the proteome file is a symlink to a file elsewhere
+        return fastas.collect { f -> [f.name, f.toRealPath()] }
     }
+    // all proteomes, as [names, real paths], for the steps that read the whole proteome folder
+    proteome_set = proteomes
+        .toSortedList { a, b -> a[0] <=> b[0] }
+        .map { pairs -> pairs.transpose() }
 
     // Static channels
-    omamerdb = Channel.fromPath(params.omamer_db)
+    // de-novo clustering does not use OMAmer: a placeholder, so that the (default: remote, 7.7 GB) db is
+    // never staged
+    omamerdb = params.denovo.toString().toBoolean() ?
+                 Channel.fromPath("${projectDir}/assets/NO_OMAMER_DB", checkIfExists: true) : Channel.fromPath(params.omamer_db)
     notebook = Channel.fromPath("$workflow.projectDir/FastOMA/fastoma_notebook_stat.ipynb", type: "file", checkIfExists: true).first()
 
     // Run the pipeline
-    (species_tree_checked, ready_input_check) = check_input(proteome_folder, hogmap_in, species_tree, omamerdb, splice_folder)
+    (species_tree_checked, ready_input_check) = check_input(proteome_set, hogmap_in, species_tree, omamerdb, splice_folder)
+    if (params.denovo.toString().toBoolean()) {
+        // no hogmaps; infer_roothogs clusters all proteins with mmseqs (after check_input succeeded)
+        hogmaps = ready_input_check.map { [] }
+    } else {
         omamer_input_channel = proteomes
-        .combine(omamerdb)
-        .combine(hogmap_in)
-        .combine(ready_input_check)
-    hogmap = omamer_run(omamer_input_channel)
-    nr_species = hogmap.count()
+            .combine(omamerdb)
+            .combine(hogmap_in)
+            .combine(ready_input_check)
+        hogmaps = omamer_run(omamer_input_channel).collect()
+    }
+    nr_species = proteomes.count()
+    proteome_bytes = proteomes.map { _name, f -> f.size() }.sum()
 
-    (omamer_rhogs, gene_id_dic_xml, ready_infer_roothogs) = infer_roothogs(hogmap.collect(), proteome_folder, splice_folder)
+    (omamer_rhogs, gene_id_dic_xml, ready_infer_roothogs) = infer_roothogs(hogmaps, proteome_set, splice_folder,
+                                                                           nr_species, proteome_bytes)
 
     (rhogs_rest_batches, rhogs_big_batches) = batch_roothogs(omamer_rhogs)
 
@@ -486,16 +596,24 @@ workflow {
     channel.empty().concat(pickle_big_rhog, pickle_rest_rhog).set{ all_rhog_pickle }
 
     (orthoxml_file, OrthologousGroupsFasta, OrthologousGroups_tsv, rootHOGs_tsv)  = collect_subhogs(all_rhog_pickle.collect(), gene_id_dic_xml, omamer_rhogs, species_tree_checked, params.fasta_header_id_transformer)
-    c = hogmap.count().branch{ n->
-        TRUE: (n<=25 || params.force_pairwise_ortholog_generation)
+    if (params.protein_trace.toString().toBoolean()) {
+        channel.empty()
+            .concat(infer_roothogs.out.protein_events, hog_big.out.protein_events, hog_rest.out.protein_events)
+            .flatten()
+            .collect()
+            .set { all_protein_events }
+        protein_trace(proteome_set, all_protein_events, rootHOGs_tsv, params.fasta_header_id_transformer)
+    }
+    c = nr_species.branch{ n->
+        TRUE: (n<=25 || params.force_pairwise_ortholog_generation.toString().toBoolean())
         FALSE: n>25
     }
     extract_pairwise_ortholog_relations(orthoxml_file, c.TRUE)
-    fastoma_report(notebook, orthoxml_file, proteome_folder, species_tree_checked)
+    fastoma_report(notebook, orthoxml_file, proteome_set, species_tree_checked)
 
 
   workflow.onComplete = {
-    def String report = ( params.report ? "\nNextflow report : ${params.statsdir}" : "");
+    def String report = ( params.report.toString().toBoolean() ? "\nNextflow report : ${params.statsdir}" : "");
     println ""
     println "Completed at    : $workflow.complete"
     println "Duration        : $workflow.duration"

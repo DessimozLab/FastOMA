@@ -59,6 +59,46 @@
           "help": "If not provided, the default OMAmer database (LUCA) will be used.",
           "default": "https://omabrowser.org/All/LUCA.h5"
         },
+        "denovo": {
+          "type": "boolean",
+          "default": false,
+          "description": "Infer the rootHOGs by de-novo clustering of all proteins (see --clusterer) instead of OMAmer",
+          "fa_icon": "fas fa-object-group",
+          "help": "OMAmer places proteins into the families of the OMA database, which makes little sense for e.g. simulated proteomes. With --denovo, OMAmer is not run and --omamer_db and hogmap_in are ignored."
+        },
+        "clusterer": {
+          "type": "string",
+          "default": "mmseqs",
+          "enum": ["mmseqs", "diamond-cluster", "diamond-deepclust"],
+          "description": "Tool that clusters the proteins without OMAmer placement and the singletons (with --denovo: all proteins)",
+          "help": "mmseqs: mmseqs easy-cluster. diamond-cluster / diamond-deepclust: diamond cluster / deepclust; both are the same clustering, deepclust only has no identity cutoff by default (cluster: approx. 50%). The clustering is set with --cluster_coverage, --cluster_cov_mode and --cluster_min_seq_id for all tools."
+        },
+        "cluster_coverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Minimum fraction of the sequence(s) covered by the alignment for the clustering (mmseqs -c, diamond --member-cover/--mutual-cover; default 0.8)",
+          "help": "See --cluster_cov_mode for which sequences must be covered. If not set, the default of the clusterer is used."
+        },
+        "cluster_cov_mode": {
+          "type": "string",
+          "enum": ["bidirectional", "member"],
+          "description": "Whether the coverage applies to both sequences or only the cluster member (default: bidirectional for mmseqs, member for diamond)",
+          "help": "bidirectional: mmseqs --cov-mode 0, diamond --mutual-cover. member: mmseqs --cov-mode 1, diamond --member-cover; e.g. a fragment then clusters with its full-length protein."
+        },
+        "cluster_min_seq_id": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Minimum sequence identity of the alignment for the clustering (mmseqs --min-seq-id, diamond --id; default 0)",
+          "help": "Unset, diamond-cluster still requires an approximate identity of 50% (diamond --approx-id, estimated from the bitscore); a value set here replaces it. diamond --id needs diamond >= 2.2.1."
+        },
+        "mmseqs_sensitivity": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 7.5,
+          "description": "Sensitivity of the mmseqs clustering (mmseqs -s, default 4); higher finds more distant homologs, but is slower. Ignored for diamond"
+        },
         "test_data_cache": {
           "type": "string",
           "format": "directory-path",
@@ -135,6 +175,11 @@
         "min_sequence_length": {
           "type": "integer",
           "default": 20
+        },
+        "protein_trace": {
+          "type": "boolean",
+          "default": false,
+          "description": "Write protein_fates.tsv, protein_events.tsv.gz and protein_trace_summary.txt: what happened to every input protein."
         }
       }
     },
@@ -171,6 +216,18 @@
           "type": "boolean",
           "description": "Force generation of pairwise orthologs even for large datasets (may be slow)",
           "help": "By default, pairwise orthologs are not generated for datasets with more than 25 species to avoid long runtimes. Enable this option to override this behavior."
+        },
+        "disable_completeness_score": {
+          "type": "boolean",
+          "description": "Disable computing/storing the CompletenessScore of each (Sub)HOG in the output orthoxml"
+        },
+        "disable_implied_losses_score": {
+          "type": "boolean",
+          "description": "Disable computing/storing the ImpliedLosses score of each (Sub)HOG in the output orthoxml"
+        },
+        "disable_tcs_score": {
+          "type": "boolean",
+          "description": "Disable computing/storing the TCSScore of each (Sub)HOG in the output orthoxml"
         }
       }
     },
@@ -230,7 +287,7 @@
         },
         "container_version": {
           "type": "string",
-          "default": "dev"
+          "default": "0.6.0"
         }
       }
     }

@@ -3,6 +3,8 @@ import logging
 
 from . import _utils_subhog
 from . import _infer_subhog
+from . import _wrappers
+from . import _protein_trace
 from . import __version__ as fastoma_version
 from .logging_setup import setup_logging
 logger = logging.getLogger(__name__)
@@ -10,7 +12,7 @@ logger = logging.getLogger(__name__)
 """
 
 fastoma-infer-subhogs  --input-rhog-folder rhogs_rest/0  --output-pickles "pickle_hogs"  \
-    --species-tree  species_tree_checked.nwk -vv --parallel # --msa-write --gene-trees-write
+    --species-tree  species_tree_checked.nwk -vv --parallel --threads 4 # --msa-write --gene-trees-write
     
 """
 
@@ -22,6 +24,10 @@ def fastoma_infer_subhogs():
     parser.add_argument("--version", action="version", version="FastOMA v"+fastoma_version)
     parser.add_argument("--input-rhog-folder", required=True, help="Path to the input rootHOG folder.")
     parser.add_argument("--parallel", action='store_true', help="use concurrent parallel per rootHOG")
+    parser.add_argument("--threads", type=int, default=_wrappers.available_cpus(),
+                        help="Total number of threads, shared between taxonomic levels inferred in parallel "
+                             "(with --parallel) and the mafft/FastTree runs. Defaults to the cpus this process "
+                             "may run on.")
     parser.add_argument("--species-tree", required=True,
                         help="Path to the input species tree file in newick format")
     parser.add_argument("--output-pickles", required=False, default="pickle_hogs",
@@ -49,11 +55,24 @@ def fastoma_infer_subhogs():
                         help="For trimming the MSA, the threshold of ratio of gaps for each column.")
     parser.add_argument("--min-col-trim", required=False, type=int, default=50,  # todo min rows trim
                         help="min no. columns in msa to consider for filtering")
+    parser.add_argument("--store-completeness-score", action=argparse.BooleanOptionalAction, default=True,
+                        help="Store the CompletenessScore of each (Sub)HOG in the output orthoxml.")
+    parser.add_argument("--store-implied-losses-score", action=argparse.BooleanOptionalAction, default=True,
+                        help="Store the ImpliedLosses score of each (Sub)HOG in the output orthoxml.")
+    parser.add_argument("--store-tcs-score", action=argparse.BooleanOptionalAction, default=True,
+                        help="Store the TCSScore of each (Sub)HOG in the output orthoxml.")
+    parser.add_argument("--protein-trace", action="store_true",
+                        help="write protein_events_*.events files, used by fastoma-protein-trace to trace every input protein")
     parser.add_argument('-v', action="count", default=0, help="Increase verbosity to info/debug")
     conf_infer_subhhogs = parser.parse_args()
 
     setup_logging(conf_infer_subhhogs.v, conf_infer_subhhogs.parallel)
     logger.debug("Arguments: %s", conf_infer_subhhogs)
+    if conf_infer_subhhogs.threads < 1:
+        parser.error("--threads must be at least 1")
+    _wrappers.set_thread_budget(conf_infer_subhhogs.threads)
+    if conf_infer_subhhogs.protein_trace:
+        _protein_trace.enable()
 
     address_rhogs_folder = conf_infer_subhhogs.input_rhog_folder
     # address_rhogs_folder = "./"  # _config.input_rhog_folder

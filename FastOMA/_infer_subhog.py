@@ -26,7 +26,9 @@ from typing import List
 from . import _wrappers, logger
 from . import _utils_subhog
 from . import _utils_frag_SO_detection
-from ._hog_class import HOG, Representative, split_hog
+from . import _protein_trace as ptrace
+from ._invariants import invariant_violated as _invariant_violated
+from ._hog_class import HOG, Representative, split_hog, root_orthoxml, ScoreFlags
 from ._utils_subhog import MSAFilter, MSAFilterElbow, MSAFilterTrimAL
 
 from .zoo.utils import unique
@@ -36,9 +38,7 @@ low_so_detection = True # detection of proteins with low species overlap score i
 fragment_detection = True  # this also need to be consistent in _hog_class.py
 keep_subhog_each_pickle = False
 inferhog_resume_subhog = True
-inferhog_max_workers_num = 6 # how parallel to work in a species tree, (won't help near the root)
 inferhog_min_hog_size_xml = 2     # by setting this as 1, pyham won't work on xml output.
-orthoxml_v03 = True
 
 
 def read_infer_xml_rhogs_batch(rhogid_batch_list, inferhog_concurrent_on, pickles_rhog_folder, pickles_subhog_folder_all, rhogs_fa_folder, conf_infer_subhhogs):
@@ -73,7 +73,7 @@ def read_infer_xml_rhog(rhogid, inferhog_concurrent_on, pickles_rhog_folder,  pi
     # the file "species_tree_checked.nwk" is created by the check_input.py
     (species_tree) = _utils_subhog.read_species_tree(conf_infer_subhhogs.species_tree)
 
-    (species_tree, species_names_rhog, prot_names_rhog) = _utils_subhog.prepare_species_tree(rhog_i, species_tree, rhogid)
+    (species_tree, species_names_rhog, prot_names_rhog, full_species_tree) = _utils_subhog.prepare_species_tree(rhog_i, species_tree, rhogid)
     species_names_rhog = list(set(species_names_rhog))
     logger.info("Number of unique species in rHOG " + rhogid + " is " + str(len(species_names_rhog)) + ".")
 
@@ -96,37 +96,48 @@ def read_infer_xml_rhog(rhogid, inferhog_concurrent_on, pickles_rhog_folder,  pi
     if not keep_subhog_each_pickle:
         shutil.rmtree(pickles_subhog_folder)
 
+    score_flags = ScoreFlags(
+        store_completeness_score=conf_infer_subhhogs.store_completeness_score,
+        store_implied_losses_score=conf_infer_subhhogs.store_implied_losses_score,
+        store_tcs_score=conf_infer_subhhogs.store_tcs_score,
+    )
+
     tot_genes, placed_genes = 0, 0
     hogs_rhogs_xml = []
+    members_final = set()
     for hog_i in hogs_a_rhog:
         tot_genes += len(hog_i)
-        if len(hog_i) >= inferhog_min_hog_size_xml:
-            # could be improved   # hogs_a_rhog_xml = hog_i.to_orthoxml(**gene_id_name)
-            hogs_a_rhog_xml_raw = hog_i.to_orthoxml()    # <generef  >      <paralg object >
-            if orthoxml_v03 and 'paralogGroup' in str(hogs_a_rhog_xml_raw) :
-                # in version v0.3 of orthoxml, there shouldn't be any paralogGroup at root level. Let's put them inside an orthogroup should be in
-                hog_elemnt = ET.Element('orthologGroup', attrib={"id": str(hog_i.hogid)})
-                num_species_tax_hog = len(set([i.split("||")[1] for i in hog_i.get_members()]))
-                completeness_score = round(num_species_tax_hog / hog_i.taxlevel.size, 4)
-                ET.SubElement(hog_elemnt, "score",
-                              attrib={"id": "CompletenessScore", "value": str(completeness_score)})
-                ET.SubElement(hog_elemnt, "property", attrib={"name": "TaxRange", "value": str(hog_i.taxname)})
-                hog_elemnt.append(hogs_a_rhog_xml_raw)
-                hogs_a_rhog_xml = hog_elemnt
-            else:
-                hogs_a_rhog_xml = hogs_a_rhog_xml_raw
-            hogs_rhogs_xml.append(hogs_a_rhog_xml)
-            placed_genes += len(hog_i)
+        groups = root_orthoxml(hog_i, full_species_tree, score_flags) if len(hog_i) >= inferhog_min_hog_size_xml else []
+        written = {g.get("id") for group in groups for g in group.iter("geneRef")}
+        # a member is written unless it ends up alone: a singleton HOG, or a single-gene copy of a
+        # duplication older than the species tree root (see root_orthoxml)
+        in_xml = {member: all(part.split("||")[2].strip() in written for part in member.split("_|_"))
+                  for member in hog_i.get_members()}
+        placed_genes += sum(in_xml.values())
+        if ptrace.is_enabled():
+            members_final |= {part for m in hog_i.get_members() for part in m.split("_|_")}  # merged fragments count per protein
+            for member, is_written in in_xml.items():
+                final_event = "in_final_hog" if is_written else "final_singleton_not_written"
+                ptrace.member_event(member, "infer_subhogs", final_event, rhogid, f"hog={hog_i.hogid} size={len(hog_i)}")
+        if groups:
+            hogs_rhogs_xml.extend(groups)
             if conf_infer_subhhogs.v > 1:
                 logger.debug("writing an orthoxml stub file for hog %s", hog_i.hogid)
-                with open(f'orthostub_{rhogid}_xml_{hog_i.hogid}.xml', 'wb') as handle:
-                    ET.indent(hogs_a_rhog_xml, space='  ', level=0)
-                    oxml_et = ET.ElementTree(hogs_a_rhog_xml)
-                    oxml_et.write(handle, encoding="utf-8")
+                for group in groups:
+                    with open(f'orthostub_{rhogid}_xml_{group.get("id")}.xml', 'wb') as handle:
+                        ET.indent(group, space='  ', level=0)
+                        oxml_et = ET.ElementTree(group)
+                        oxml_et.write(handle, encoding="utf-8")
+        elif len(hog_i) >= inferhog_min_hog_size_xml:
+            logger.debug("not reporting %s: a duplication older than the species tree root into single genes", hog_i)
         else:
             logger.debug("we are not reporting due to fastoma singleton hog |*|  " + str(list(hog_i._members)[0]))
-            if len(hog_i) > 1:
-                logger.warning("issue 166312309 this is not a singleton "+str(hog_i._members))
+
+    # any protein of the input rootHOG that is in no final HOG and was not reported as lost above
+    if ptrace.is_enabled():
+        for rec in rhog_i:
+            if rec.id not in members_final:
+                ptrace.member_event(rec.id, "infer_subhogs", "missing_at_end", rhogid)
 
     pickles_rhog_file = pickles_rhog_folder + '/file_' + rhogid + '.pickle'
     with open(pickles_rhog_file, 'wb') as handle:
@@ -163,11 +174,20 @@ def build_xml_from_rhog(rhogid:str, seqs:List[SeqRecord], hogs:List[ET.Element])
     scores = ET.SubElement(root, "scores")
     ET.SubElement(scores, "scoreDef",
                   {"id": "CompletenessScore","desc": "Fraction of expected species with genes in the (Sub)HOG"})
+    ET.SubElement(scores, "scoreDef",
+                  {"id": "TCSScore", "desc": "Taxonomic Congruence Score: how well the (Sub)HOG structure matches the species tree topology"})
+    ET.SubElement(scores, "scoreDef",
+                  {"id": "ImpliedLosses", "desc": "Number of implied gene loss events (Dollo parsimony) within the (Sub)HOG's taxonomic range"})
     groups = ET.SubElement(root, 'groups')
     for hog in hogs:
         groups.append(hog)
     ET.indent(root, space='  ', level=0)
     return ET.ElementTree(root)
+
+
+def _as_budget_worker(func, *args):
+    with _wrappers.thread_budget.worker():
+        return func(*args)
 
 
 def infer_hogs_concurrent(species_tree, rhogid, pickles_subhog_folder_all, rhogs_fa_folder, conf_infer_subhhogs):
@@ -176,12 +196,17 @@ def infer_hogs_concurrent(species_tree, rhogid, pickles_subhog_folder_all, rhogs
     """
 
     pending_futures = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers= inferhog_max_workers_num) as executor:
+    # one worker per thread of the budget; the external tools started by the workers share the same budget.
+    # A level is only submitted once all its children are done (their results are pickled to disk), so the
+    # levels running at the same time hold disjoint sets of genes: their MSAs and gene trees together are
+    # bounded by the size of the rootHOG, not by the number of workers.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=_wrappers.thread_budget.total) as executor:
         for node in species_tree.traverse(strategy="preorder"):
             node.dependencies_fulfilled = set()  # a set
             # node.infer_submitted = False
             if node.is_leaf():
-                # submit the leaf node (extant species) to build HOGs to threadpool
+                # submit the leaf node (extant species) to build HOGs to threadpool. Leaves run no external
+                # tool, so they do not count as budget workers and do not shrink the share of the other levels
                 future_id = executor.submit(singletone_hog_, node, rhogid, pickles_subhog_folder_all, rhogs_fa_folder)
                 pending_futures[future_id] = node.name
 
@@ -197,9 +222,12 @@ def infer_hogs_concurrent(species_tree, rhogid, pickles_subhog_folder_all, rhogs
                         future_id.result()
                     except (concurrent.futures.CancelledError, concurrent.futures.TimeoutError) as e:
                         logger.error("subhog inference for node %s is terminated (%s)", species_node_name, str(e))
+                        # don't let the queued levels run before the error propagates
+                        executor.shutdown(wait=False, cancel_futures=True)
                         raise
                     except Exception as e:
                         logger.exception("subhog inference for node %s failed with %s", species_node_name, str(e))
+                        executor.shutdown(wait=False, cancel_futures=True)
                         raise
 
                     # store future_id for later removal (thread-safe) from pending_futures
@@ -213,7 +241,7 @@ def infer_hogs_concurrent(species_tree, rhogid, pickles_subhog_folder_all, rhogs
                     parent_node.dependencies_fulfilled.add(species_node_name)  # a set
                     childrend_parent_nodes = set(node.name for node in parent_node.get_children())
                     if parent_node.dependencies_fulfilled == childrend_parent_nodes:
-                        future_id_parent = executor.submit(infer_hogs_this_level, parent_node, rhogid, pickles_subhog_folder_all, conf_infer_subhhogs)
+                        future_id_parent = executor.submit(_as_budget_worker, infer_hogs_this_level, parent_node, rhogid, pickles_subhog_folder_all, conf_infer_subhhogs)
                         pending_futures[future_id_parent] = parent_node.name
 
             # Safely delete futures after iteration
@@ -268,7 +296,7 @@ def singletone_hog_(node_species_tree, rhogid, pickles_subhog_folder_all, rhogs_
         species_seq_generator = (rec for rec in SeqIO.parse(fasta, format="fasta")
                                  if rec.id.split('||')[1] == node_species_name)
         for prot in species_seq_generator:
-            hog_leaf = HOG(prot, node_species_tree, rhogid)  # node_species_tree.name
+            hog_leaf = HOG(prot, node_species_tree.name, rhogid)
             hogs_this_level_list.append(hog_leaf)
     pickle_subhog_file = pickles_subhog_folder + str(this_level_node_name)+".pickle"
     with open(pickle_subhog_file, 'wb') as handle:
@@ -449,6 +477,10 @@ class LevelHOGProcessor:
         if self._msa_filter is None:
             self._msa_filter = MSAFilter(self, self.conf)
         filtered_msa, removed_ids = self._msa_filter.filter_msa(msa)
+        if len(filtered_msa) == 0:
+            # nothing left to build a gene tree from: the level is skipped (see _process), so the
+            # subhogs stay active and can still be merged at the next level
+            return filtered_msa
         if len(removed_ids) > 0:
             self._remove_representatives(ids=removed_ids)
         return filtered_msa
@@ -634,9 +666,15 @@ class LevelHOGProcessor:
                     split_parts = [list(n.name for n in sub.iter_leaves() if n.hogid == hogid) for sub in subtrees]
                     split_hogs = split_hog(self.subhogs[hogid], self.node_species_tree.name, *split_parts)
                     if split_hogs and len(split_hogs) > 1:
-                        # we could split the current hog.
-                        self.subhogs.pop(hogid)
-                        self.subhogs.update({h.hogid: h for h in split_hogs})
+                        # we could split the current hog. Its parts take its place at this level; its subhogs
+                        # that no part leads to have no representative in the gene tree, so they are frozen
+                        original = self.subhogs.pop(hogid)
+                        for h in split_hogs:
+                            if h in original._subhogs:
+                                h.active = False
+                                self._frozen_hogs_before.add(h)
+                            else:
+                                self.subhogs[h.hogid] = h
                     else:
                         redo_reconcilation |= self._resolve_conflicts(reconciled_genetree, subtrees, split_parts)
             self._rep_lookup = self._prepare_lookups()
@@ -653,7 +691,7 @@ class LevelHOGProcessor:
                 processed_nodes.add(subtree)
                 new_repr = self.find_most_divergent_representatives_from_genetree(subtree)
                 hog = HOG([self.subhogs[h] for h in subtree.hogids],
-                          self.node_species_tree,
+                          self.node_species_tree.name,
                           rhogid=self.rhogid,
                           msa=msa,
                           representatives=new_repr,
@@ -662,6 +700,34 @@ class LevelHOGProcessor:
         return new_hogs
 
     def process(self) -> List[HOG]:
+        """the HOGs of this level; every protein of the input HOGs is in exactly one of them.
+
+        Both is checked: a protein missing from the output HOGs is kept as a frozen singleton (with a
+        warning), a protein in several output HOGs is logged as an error. Neither should happen; with
+        the environment variable FASTOMA_STRICT_INVARIANTS set (as the tests do), both raise instead."""
+        hogs_before = list(self.subhogs.values()) + list(self._frozen_hogs_before)
+        members_before = set().union(set(), *(h.get_members() for h in hogs_before))
+        new_hogs = self._process()
+        members_after = set().union(set(), *(h.get_members() for h in new_hogs))
+        lost = members_before - members_after
+        if sum(len(h) for h in new_hogs) != len(members_after):
+            counts = collections.Counter(m for h in new_hogs for m in h.get_members())
+            _invariant_violated(logger.error, f"proteins of {self.rhogid} are in several HOGs at level "
+                                f"{self.node_species_tree.name}: {sorted(m for m, n in counts.items() if n > 1)}")
+        if lost:
+            # keep the proteins as frozen singletons rather than dropping them (issue #113)
+            _invariant_violated(logger.warning, f"{len(lost)} proteins of {self.rhogid} would have been lost at "
+                                f"level {self.node_species_tree.name}, kept as singletons: {sorted(lost)}")
+            for member in sorted(lost):
+                if ptrace.is_enabled():
+                    ptrace.member_event(member, "infer_subhogs", "kept_as_singleton_at_level", self.rhogid,
+                                        f"level={self.node_species_tree.name}")
+                leaf = next(_leaf_hog_of(h, member) for h in hogs_before if member in h.get_members())
+                leaf.active = False
+                new_hogs.append(leaf)
+        return new_hogs
+
+    def _process(self) -> List[HOG]:
         """Process the given roothog at the given taxonomic level.
 
         This method does all the processessing of the subhogs from the
@@ -676,7 +742,7 @@ class LevelHOGProcessor:
         msa = self.align_subhogs()
         filtered_msa = self.filter_msa(msa)
         if len(filtered_msa) == 0:
-            return list(self.subhogs.values())
+            return list(self.subhogs.values()) + list(self._frozen_hogs_before)
         gene_tree = self.infer_genetree_from_msa(filtered_msa)
         if len(gene_tree) > 1:
             rooted_gene_tree = self.infer_rooted_genetree(gene_tree)
@@ -687,6 +753,12 @@ class LevelHOGProcessor:
         new_hogs = self.merge_subhogs(rooted_gene_tree, msa=filtered_msa)
         new_hogs.extend(self._frozen_hogs_before)
         return new_hogs
+
+
+def _leaf_hog_of(hog: HOG, member: str) -> HOG:
+    """the single-protein HOG of `member` at the bottom of `hog`."""
+    path = hog.get_subhog_path(member)
+    return path[-1] if path else hog
 
 
 def infer_hogs_this_level(node_species_tree, rhogid, pickles_subhog_folder_all, conf_infer_subhhogs):
@@ -730,18 +802,9 @@ def infer_hogs_this_level(node_species_tree, rhogid, pickles_subhog_folder_all, 
 
 
 def copy_tree(t:TreeNode):
-    """This function creates a deep copy of an ete3 tree while
-    preserving the names
-
-    standard code in ete3:
-       new_node = self.__class__(self.write(features=[]))
-    """
-    features = set([])
-    for n in t.traverse():
-        features.union(n.features)
-    features -= {"name"}
-    new_node = t.__class__(t.write(features=features, quoted_node_names=True, format_root_node=True),
-                           quoted_node_names=True)
-    return new_node
+    """Copy of an ete3 tree via newick: topology, (quoted) leaf names, branch lengths and support
+    values. Internal node names and other node features are not copied (newick format 0 writes the
+    support value in place of an internal node's name)."""
+    return t.__class__(t.write(quoted_node_names=True, format_root_node=True), quoted_node_names=True)
 
 

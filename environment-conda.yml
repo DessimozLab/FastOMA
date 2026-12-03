@@ -2,19 +2,20 @@ name: fastoma-env
 channels:
   - conda-forge
   - bioconda
-  - defaults
+  - nodefaults
 dependencies:
   - omamer
   - mafft
   - fasttree
-  - nextflow
+  - nextflow>=25.10
   - papermill
   - seaborn
   - matplotlib
   - pyparsing
   - networkx
   - jupyter
-  - mmseqs2
+  - mmseqs2=20.ae60e   # same versions as in the Dockerfile
+  - diamond=2.2.9
   - pip
   - pip:
     - .[report]
