@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "FastOMA"
-version = "0.5.1"
+version = "0.6.0"
 description = "FastOMA - a package to infer orthology information among proteomes"
 readme = "README.md"
 license = { text = "MPL-2.0" }

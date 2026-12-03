@@ -287,7 +287,7 @@
         },
         "container_version": {
           "type": "string",
-          "default": "dev"
+          "default": "0.6.0"
         }
       }
     }

@@ -3,7 +3,7 @@
 All notable changes to FastOMA. Changes that alter the inferred orthology are listed under
 "Changed output", so results of different versions can be compared knowingly.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-03
 
 ### Requirements
 - **Nextflow >= 25.10 is now required** (was >= 22.10.4). With Nextflow 26, boolean flags on the

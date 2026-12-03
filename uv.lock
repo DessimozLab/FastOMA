@@ -1158,7 +1158,7 @@ wheels = [
 
 [[package]]
 name = "fastoma"
-version = "0.5.1"
+version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "biopython", version = "1.85", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
