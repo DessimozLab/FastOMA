@@ -1,4 +1,4 @@
-FROM python:3.11-slim AS basis
+FROM python:3.15-slim AS basis
 
 # set environment varibles
 ENV PYTHONDONTWRITEBYTECODE=1
