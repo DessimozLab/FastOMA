@@ -129,6 +129,47 @@ nextflow_pipeline {
         }
     }
 
+    test("input whose proteome files are symlinks to files elsewhere") {
+
+        when {
+            // input/proteome/<species>.fa are symlinks to elsewhere/<species>/proteins.fasta. Before, the
+            // container only mounted the proteome folder, and inside it the links pointed to a missing file.
+            // Made outside the repository: the container mounts the longest common folder of the inputs and
+            // the work dir, which would otherwise be the repository and include the link targets. (singularity
+            // mounts /tmp by default, so this only fails with docker before the fix.)
+            def tmp = java.nio.file.Files.createTempDirectory("fastoma-linked-proteomes-")
+            Runtime.runtime.addShutdownHook { tmp.toFile().deleteDir() }
+            def testdata = file("${projectDir}/testdata/in_folder").toPath()
+            def proteomeDir = java.nio.file.Files.createDirectories(tmp.resolve("input/proteome"))
+            java.nio.file.Files.copy(testdata.resolve("species_tree.nwk"), tmp.resolve("input/species_tree.nwk"))
+            ['AQUAE', 'CHLTR', 'MYCGE'].each { sp ->
+                def target = java.nio.file.Files.createDirectories(tmp.resolve("elsewhere/${sp}")).resolve("proteins.fasta")
+                java.nio.file.Files.copy(testdata.resolve("proteome/${sp}.fa"), target)
+                java.nio.file.Files.createSymbolicLink(proteomeDir.resolve("${sp}.fa"), target)
+            }
+            def linkedInput = tmp.resolve("input").toString()
+
+            params {
+                outdir = "$outputDir"
+                output_folder = "$outputDir"
+                hogmap_folder = "$outputDir/hogmap"
+                input = linkedInput
+            }
+        }
+
+        then {
+            def out = file(params.output_folder).toPath()
+            def hogmaps = file("${params.hogmap_folder}").listFiles().collect { it.name }.sort()
+
+            assertAll(
+                { assert workflow.success },
+                // named after the links, not their target (proteins.fasta)
+                { assert hogmaps == ['AQUAE.fa.hogmap', 'CHLTR.fa.hogmap', 'MYCGE.fa.hogmap'] },
+                { assert FastomaOutput.speciesNames(out.resolve('FastOMA_HOGs.orthoxml')) == ['AQUAE', 'CHLTR', 'MYCGE'] },
+            )
+        }
+    }
+
     test("proteome folder without fasta files fails") {
 
         when {

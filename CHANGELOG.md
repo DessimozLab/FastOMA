@@ -79,6 +79,11 @@ All notable changes to FastOMA. Changes that alter the inferred orthology are li
   the run stopped after `check_input` and still reported success: no proteome was found in it.
   Symlinked folders work now, and a proteome folder without `.fa`/`.fasta` files stops the run
   with an error (#83).
+- With singularity or docker, proteome files that are symbolic links to files outside the input
+  folder could not be read inside the container ("No such file or directory: 'proteome/<name>.fa'"
+  in `infer_roothogs`): only the folders of the staged inputs are mounted, not the targets of
+  links inside them. The proteome files are now staged individually, by their real path, and keep
+  their name in the proteome folder.
 - With Nextflow 26, `--write_msas false`, `--write_genetrees false`, `--report false`,
   `--force_pairwise_ortholog_generation false` and `--debug_enabled false` on the command line
   turned the option on, and `--memory_multiplier` / `--time_multiplier` made the tasks fail

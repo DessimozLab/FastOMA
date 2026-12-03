@@ -11,7 +11,11 @@ nextflow_process {
         when {
             process {
                 """
-                input[0] = file("${projectDir}/testdata/in_folder/proteome")
+                // [names in the proteome folder, proteome files]
+                input[0] = Channel.of(tuple(
+                    ['AQUAE.fa', 'CHLTR.fa', 'MYCGE.fa'],
+                    ['AQUAE', 'CHLTR', 'MYCGE'].collect { file("${projectDir}/testdata/in_folder/proteome/" + it + ".fa") }
+                ))
                 input[1] = file("${projectDir}/nf-tests/helpers/empty_hogmap_in")
                 input[2] = file("${projectDir}/nf-tests/helpers/species_tree_mismatched.nwk")
                 input[3] = file("${projectDir}/testdata/test.h5")
